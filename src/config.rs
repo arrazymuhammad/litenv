@@ -1,0 +1,290 @@
+use crate::paths;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub const FILE_NAME: &str = "litenv.toml";
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct Project {
+    pub name: String,
+    /// Local domain, e.g. myapp.test
+    pub domain: String,
+    /// Web root relative to the project folder
+    #[serde(default = "default_root")]
+    pub root: String,
+    #[serde(default)]
+    pub php: Option<PhpCfg>,
+    #[serde(default)]
+    pub db: Option<DbCfg>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct PhpCfg {
+    pub version: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct DbCfg {
+    /// mariadb | mysql | postgres | sqlite
+    pub engine: String,
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+fn default_root() -> String {
+    "public".into()
+}
+
+/// Walk up from the current directory to find litenv.toml.
+pub fn find_file() -> Option<PathBuf> {
+    let mut dir = std::env::current_dir().ok()?;
+    loop {
+        let candidate = dir.join(FILE_NAME);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+}
+
+pub fn load(path: &Path) -> Result<Project> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let p: Project =
+        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    check_domain(&p.domain).with_context(|| format!("in {}", path.display()))?;
+    Ok(p)
+}
+
+/// A domain ends in .test or .localhost and has only letters, digits, '-' and '.'.
+/// The strict charset matters: the value is written into the hosts file, sometimes with admin rights.
+pub fn check_domain(domain: &str) -> Result<()> {
+    if !domain.ends_with(".test") && !domain.ends_with(".localhost") {
+        bail!(
+            "domain '{domain}' must end with .test or .localhost (other TLDs can shadow real sites)"
+        );
+    }
+    let label_ok = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
+    if domain.starts_with(['.', '-']) || !domain.chars().all(label_ok) {
+        bail!("domain '{domain}' may only contain letters, digits, '-' and '.'");
+    }
+    Ok(())
+}
+
+pub fn load_current() -> Result<Project> {
+    let path =
+        find_file().with_context(|| format!("no {FILE_NAME} found; run `litenv init` first"))?;
+    load(&path)
+}
+
+pub fn init(force: bool) -> Result<()> {
+    let cwd = std::env::current_dir()?;
+    let target = cwd.join(FILE_NAME);
+    if target.exists() && !force {
+        bail!(
+            "{} already exists (use --force to overwrite)",
+            target.display()
+        );
+    }
+    let name = cwd
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase().replace([' ', '_'], "-"))
+        .unwrap_or_else(|| "app".into());
+    let project = Project {
+        domain: format!("{name}.test"),
+        name,
+        root: default_root(),
+        php: Some(PhpCfg {
+            version: "8.3".into(),
+        }),
+        db: Some(DbCfg {
+            engine: "mariadb".into(),
+            version: None,
+        }),
+    };
+    std::fs::write(&target, toml::to_string_pretty(&project)?)?;
+    println!("created {}", target.display());
+    Ok(())
+}
+
+/// Pins `tool` to `version` in litenv.toml text, keeping comments, order and unknown keys.
+/// php -> `[php] version`; mariadb/postgres -> `[db] engine` + `version`.
+pub fn set_tool_version(text: &str, tool: &str, version: &str) -> Result<String> {
+    use toml_edit::{DocumentMut, Item, Table, value};
+    if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        bail!("version '{version}' must be digits and dots, like 8.3 or 12.3.4");
+    }
+    let mut doc: DocumentMut = text.parse().context("parsing litenv.toml")?;
+    let mut table = |name: &str| -> Result<()> {
+        let item = doc
+            .entry(name)
+            .or_insert(Item::Table(Table::new()))
+            .as_table_mut()
+            .with_context(|| format!("[{name}] in litenv.toml is not a table"))?;
+        if name == "db" {
+            item["engine"] = value(tool);
+        }
+        item["version"] = value(version);
+        Ok(())
+    };
+    match tool {
+        "php" => table("php")?,
+        "mariadb" | "postgres" => table("db")?,
+        other => {
+            bail!("litenv.toml can pin php, mariadb and postgres; '{other}' has no setting yet")
+        }
+    }
+    Ok(doc.to_string())
+}
+
+/// `litenv use <tool> <version>`: pick the version for the current project.
+pub fn use_version(tool: &str, version: &str, json: bool) -> Result<()> {
+    let file =
+        find_file().with_context(|| format!("no {FILE_NAME} found; run `litenv init` first"))?;
+    let tool = crate::registry::find_tool(tool)?.name;
+    let installed = crate::install::installed_matching(tool, version)?;
+    if installed.is_empty() {
+        bail!("{tool} {version} is not installed. Run `litenv install {tool} {version}` first");
+    }
+    let text =
+        std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+    let new = set_tool_version(&text, tool, version)?;
+    std::fs::write(&file, new).with_context(|| format!("writing {}", file.display()))?;
+    load(&file).context("the updated file no longer loads; check it by hand")?;
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "ok": true, "tool": tool, "version": version,
+                "file": file, "installed": installed,
+            })
+        );
+    } else {
+        println!(
+            "{} now uses {tool} {version} (installed: {})",
+            file.display(),
+            installed.join(", ")
+        );
+    }
+    Ok(())
+}
+
+pub fn status(json: bool) -> Result<()> {
+    let home = paths::home()?;
+    let bin = paths::bin_dir()?;
+    // bin/<tool>/<version>; folders starting with '.' are unfinished installs.
+    let sub_dirs = |p: &Path| -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(p)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.starts_with('.'))
+            .collect();
+        v.sort();
+        v
+    };
+    let installed: Vec<serde_json::Value> = sub_dirs(&bin)
+        .into_iter()
+        .flat_map(|tool| {
+            sub_dirs(&bin.join(&tool))
+                .into_iter()
+                .map(move |version| serde_json::json!({ "tool": tool, "version": version }))
+        })
+        .collect();
+    let project = find_file().and_then(|p| load(&p).ok());
+
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "ok": true,
+                "home": home,
+                "home_exists": home.exists(),
+                "installed": installed,
+                "project": project,
+            })
+        );
+    } else {
+        println!(
+            "home:      {} ({})",
+            home.display(),
+            if home.exists() {
+                "exists"
+            } else {
+                "not created yet"
+            }
+        );
+        println!(
+            "installed: {}",
+            if installed.is_empty() {
+                "(none)".into()
+            } else {
+                installed
+                    .iter()
+                    .map(|i| {
+                        format!(
+                            "{} {}",
+                            i["tool"].as_str().unwrap_or(""),
+                            i["version"].as_str().unwrap_or("")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        );
+        match project {
+            Some(p) => println!(
+                "project:   {} -> http://{} (root: {})",
+                p.name, p.domain, p.root
+            ),
+            None => println!("project:   (no {FILE_NAME} here)"),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = "# my app\nname = \"app\"\ndomain = \"app.test\"\nextra = \"keep me\"\n\n[php]\nversion = \"8.2\" # old\n";
+
+    #[test]
+    fn use_keeps_comments_and_unknown_keys() {
+        let out = set_tool_version(SAMPLE, "php", "8.3").unwrap();
+        assert!(out.contains("# my app"));
+        assert!(out.contains("extra = \"keep me\""));
+        assert!(out.contains("version = \"8.3\""));
+        assert!(!out.contains("8.2"));
+    }
+
+    #[test]
+    fn use_creates_and_switches_the_db_section() {
+        let out = set_tool_version(SAMPLE, "mariadb", "12.3").unwrap();
+        let p: Project = toml::from_str(&out).unwrap();
+        let db = p.db.unwrap();
+        assert_eq!(
+            (db.engine.as_str(), db.version.as_deref()),
+            ("mariadb", Some("12.3"))
+        );
+        let out = set_tool_version(&out, "postgres", "18").unwrap();
+        let db = toml::from_str::<Project>(&out).unwrap().db.unwrap();
+        assert_eq!(
+            (db.engine.as_str(), db.version.as_deref()),
+            ("postgres", Some("18"))
+        );
+    }
+
+    #[test]
+    fn use_rejects_bad_input() {
+        assert!(set_tool_version(SAMPLE, "php", "8.3\"\nevil = 1").is_err());
+        assert!(set_tool_version(SAMPLE, "php", "").is_err());
+        assert!(set_tool_version(SAMPLE, "node", "22").is_err());
+        assert!(set_tool_version("php = 3\n", "php", "8.3").is_err());
+    }
+}

@@ -1,0 +1,146 @@
+mod config;
+mod doctor;
+mod hosts;
+mod install;
+mod paths;
+mod registry;
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+
+/// LitEnv: lightweight, AI-friendly local dev environment.
+#[derive(Parser)]
+#[command(name = "litenv", version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create a litenv.toml in the current directory
+    Init {
+        /// Overwrite an existing litenv.toml
+        #[arg(long)]
+        force: bool,
+    },
+    /// Check ports, hosts file permission, and home directory
+    Doctor {
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show LitEnv home, installed tools, and the current project config
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Map the current project's domain to 127.0.0.1 in the hosts file
+    Link {
+        /// Print what would change without writing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove the current project's domain from the hosts file
+    Unlink {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Download and install a tool (SHA-256 verified), e.g. `litenv install php 8.3`
+    Install {
+        /// Tool name (see --list)
+        tool: Option<String>,
+        /// Version or series, e.g. 8.3, 22, 12.3.4. Default: newest stable/LTS
+        version: Option<String>,
+        /// List installable tools
+        #[arg(long)]
+        list: bool,
+        /// Resolve and show the source and checksum without downloading
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove an installed tool version, e.g. `litenv uninstall php 8.3`
+    Uninstall {
+        /// Tool name
+        tool: String,
+        /// Installed version or series; must match exactly one installed version
+        version: String,
+        /// Show what would be removed without deleting
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pin a tool version for this project in litenv.toml, e.g. `litenv use php 8.3`
+    Use {
+        /// php, mariadb or postgres
+        tool: String,
+        /// Installed version or series
+        version: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Internal: elevated hosts-file edit started by link/unlink after the UAC prompt
+    #[command(hide = true)]
+    HostsApply { action: String, domain: String },
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let json = matches!(
+        &cli.command,
+        Command::Doctor { json: true }
+            | Command::Status { json: true }
+            | Command::Install { json: true, .. }
+            | Command::Uninstall { json: true, .. }
+            | Command::Use { json: true, .. }
+    );
+    if let Err(e) = run(cli) {
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({ "ok": false, "error": format!("{e:#}") })
+            );
+        } else {
+            eprintln!("error: {e:#}");
+        }
+        std::process::exit(1);
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
+    match cli.command {
+        Command::Init { force } => config::init(force),
+        Command::Doctor { json } => doctor::run(json),
+        Command::Status { json } => config::status(json),
+        Command::Link { dry_run } => hosts::link(dry_run),
+        Command::Unlink { dry_run } => hosts::unlink(dry_run),
+        Command::Install {
+            tool,
+            version,
+            list,
+            dry_run,
+            json,
+        } => match tool {
+            _ if list => install::list(json),
+            Some(t) => install::run(&t, version.as_deref(), dry_run, json),
+            None => {
+                anyhow::bail!("give a tool name, or use --list (e.g. `litenv install php 8.3`)")
+            }
+        },
+        Command::Uninstall {
+            tool,
+            version,
+            dry_run,
+            json,
+        } => install::uninstall(&tool, &version, dry_run, json),
+        Command::Use {
+            tool,
+            version,
+            json,
+        } => config::use_version(&tool, &version, json),
+        Command::HostsApply { action, domain } => hosts::apply_elevated(&action, &domain),
+    }
+}

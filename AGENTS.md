@@ -1,0 +1,43 @@
+# LitEnv: notes for AI agents
+
+LitEnv is a lightweight local dev environment manager (a Laragon alternative), written in Rust.
+It is designed to be driven by both humans and AI agents.
+
+## Conventions
+
+- Every command is non-interactive. Nothing ever waits on a prompt.
+- Commands that report state accept `--json` and print exactly one JSON object on stdout.
+  On failure with `--json`: `{"ok": false, "error": "..."}` and exit code 1.
+- Exit codes: `0` ok, `1` error, `2` checks ran but something is wrong (`doctor`).
+- Errors say what to do next (the `fix` field in `doctor`).
+- Per-project config lives in `litenv.toml` (found by walking up from the cwd). Edit the file, then run the command again.
+- Domains must end in `.test` or `.localhost`.
+- State lives in `%USERPROFILE%\.litenv` (override with `LITENV_HOME`).
+
+## Commands (implemented)
+
+| Command | Purpose |
+|---|---|
+| `litenv init [--force]` | write `litenv.toml` for the current folder |
+| `litenv doctor [--json]` | ports 80/443/3306/5432/6379/9000, hosts-file permission, home dir |
+| `litenv status [--json]` | home, installed tools (`[{"tool","version"}]`), current project |
+| `litenv install --list [--json]` | tools LitEnv can install (php, nginx, node, composer, mariadb, postgres, mailpit) |
+| `litenv install <tool> [version] [--dry-run] [--json]` | download from the vendor's official index, verify SHA-256, install to `bin\<tool>\<version>`. Version is a series (`8.3`, `22`, `12.3`) or exact; default is the newest stable/LTS (for php: the version in `litenv.toml`). `--dry-run` prints source and checksum only |
+| `litenv uninstall <tool> <version> [--dry-run] [--json]` | remove an installed version (`8.3` or exact; must match exactly one). The download cache is kept |
+| `litenv use <tool> <version> [--json]` | pin php, mariadb or postgres for this project in `litenv.toml` (the version must be installed; comments in the file are kept) |
+| `litenv link [--dry-run]` | add `127.0.0.1 <domain> # litenv` to the hosts file (needs Administrator) |
+| `litenv unlink [--dry-run]` | remove that line |
+
+## Planned
+
+`up`, `down`, `logs`, `mcp` (MCP server exposing the same operations as tools).
+
+## Development
+
+```
+cargo build
+cargo clippy
+cargo fmt
+```
+
+Windows needs the MSVC Build Tools (C++ workload). `reqwest` uses `native-tls` (Schannel), so no extra C toolchain is needed.
