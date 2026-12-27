@@ -1,0 +1,347 @@
+//! M3: local HTTPS. One CA per LitEnv home, name-constrained to `.test`, and one leaf per domain.
+//!
+//! The CA can only vouch for `.test` names (decision log, 2026-12-23), so `.localhost` domains stay on HTTP
+//! and a stolen key cannot impersonate a real site. Trust lives in `CurrentUser\Root`: no admin needed,
+//! Windows shows its own dialog when the certificate is added or removed.
+
+use crate::webconf;
+use anyhow::{Context, Result, bail};
+use rcgen::{
+    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, GeneralSubtree, IsCa,
+    Issuer, KeyPair, KeyUsagePurpose, NameConstraints, PKCS_ECDSA_P256_SHA256, PublicKeyData,
+    date_time_ymd,
+};
+use sha2::Digest;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use time::{Duration, OffsetDateTime};
+
+/// Leaves are reissued on every `up`, so this only bounds a project that stays up for a very long time.
+const LEAF_DAYS: i64 = 397;
+
+pub struct Ca {
+    pub cert_path: PathBuf,
+    /// Common name; unique per key, so `certutil` can address exactly this certificate.
+    pub name: String,
+    key: KeyPair,
+}
+
+/// Certificate and key files nginx serves for one domain.
+pub struct Leaf {
+    pub cert: PathBuf,
+    pub key: PathBuf,
+}
+
+fn ca_dir(home: &Path) -> PathBuf {
+    home.join("ca")
+}
+
+fn ca_name(key: &KeyPair) -> String {
+    let h = crate::install::hex(&sha2::Sha256::digest(key.der_bytes()));
+    format!("LitEnv CA {}", &h[..12])
+}
+
+fn ca_params(name: &str) -> CertificateParams {
+    let mut p = CertificateParams::default();
+    p.distinguished_name.push(DnType::CommonName, name);
+    p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    // Critical in rcgen. No excluded list: Chromium rejects an empty one.
+    p.name_constraints = Some(NameConstraints {
+        permitted_subtrees: vec![GeneralSubtree::DnsName("test".into())],
+        excluded_subtrees: vec![],
+    });
+    p.not_before = OffsetDateTime::now_utc() - Duration::days(1);
+    p.not_after = date_time_ymd(p.not_before.year() + 10, 1, 1);
+    p
+}
+
+/// The CA of this home, or `None` if it was never created.
+pub fn load_ca(home: &Path) -> Result<Option<Ca>> {
+    let cert_path = ca_dir(home).join("ca.crt");
+    if !cert_path.is_file() {
+        return Ok(None);
+    }
+    let key_path = ca_dir(home).join("ca.key");
+    let pem = fs::read_to_string(&key_path).with_context(|| {
+        format!(
+            "reading {}. If it is lost, run `litenv untrust`, delete {} and run `litenv trust`",
+            key_path.display(),
+            ca_dir(home).display()
+        )
+    })?;
+    let key = KeyPair::from_pem(&pem).context("parsing the CA key")?;
+    Ok(Some(Ca {
+        cert_path,
+        name: ca_name(&key),
+        key,
+    }))
+}
+
+pub fn ensure_ca(home: &Path) -> Result<Ca> {
+    if let Some(ca) = load_ca(home)? {
+        return Ok(ca);
+    }
+    let dir = ca_dir(home);
+    fs::create_dir_all(&dir)?;
+    // Before the key is written, so it never exists with inherited permissions.
+    restrict_to_user(&dir)?;
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+    let cert = ca_params(&ca_name(&key)).self_signed(&key)?;
+    fs::write(dir.join("ca.key"), key.serialize_pem())?;
+    // The certificate is written last: its presence means the CA is complete.
+    fs::write(dir.join("ca.crt"), cert.pem())?;
+    load_ca(home)?.context("the CA was written but cannot be loaded")
+}
+
+/// Issue a fresh certificate for `domain` (must be a `.test` name).
+pub fn issue(home: &Path, ca: Ca, domain: &str) -> Result<Leaf> {
+    crate::config::check_domain(domain)?;
+    if !domain.ends_with(".test") {
+        bail!("the LitEnv CA only signs .test domains");
+    }
+    let mut p = CertificateParams::new(vec![domain.to_string()])?;
+    p.distinguished_name.push(DnType::CommonName, domain);
+    p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    p.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    p.use_authority_key_identifier_extension = true;
+    p.not_before = OffsetDateTime::now_utc() - Duration::days(1);
+    p.not_after = p.not_before + Duration::days(LEAF_DAYS);
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)?;
+    let issuer = Issuer::new(ca_params(&ca.name), ca.key);
+    let cert = p.signed_by(&key, &issuer)?;
+
+    let dir = ca_dir(home).join("sites");
+    fs::create_dir_all(&dir)?;
+    let leaf = Leaf {
+        cert: dir.join(format!("{domain}.crt")),
+        key: dir.join(format!("{domain}.key")),
+    };
+    fs::write(&leaf.key, key.serialize_pem())?;
+    fs::write(&leaf.cert, cert.pem())?;
+    Ok(leaf)
+}
+
+/// PHP has its own CA list, so give it curl.se's bundle plus our CA. `None` if either part is missing.
+pub fn php_ca_bundle(home: &Path) -> Result<Option<PathBuf>> {
+    let public = webconf::ca_bundle_path(home);
+    let ours = ca_dir(home).join("ca.crt");
+    if !public.is_file() || !ours.is_file() {
+        return Ok(None);
+    }
+    let mut all = fs::read_to_string(&public)?;
+    all.push_str("\nLitEnv local CA\n===============\n");
+    all.push_str(&fs::read_to_string(&ours)?);
+    let path = home.join("conf").join("php-ca.pem");
+    fs::write(&path, all)?;
+    Ok(Some(path))
+}
+
+// ---------- Windows tools ----------
+
+/// Full path, so a `whoami` or `certutil` elsewhere on PATH (Git ships its own `whoami`) is never run.
+fn system32(exe: &str) -> PathBuf {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    PathBuf::from(root).join("System32").join(exe)
+}
+
+fn run(exe: &str, args: &[&std::ffi::OsStr]) -> Result<Output> {
+    Command::new(system32(exe))
+        .args(args)
+        .output()
+        .with_context(|| format!("running {exe}"))
+}
+
+fn said(out: &Output) -> String {
+    let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
+    s.push_str(&String::from_utf8_lossy(&out.stderr));
+    s.trim().to_string()
+}
+
+/// Only the current user and SYSTEM may read the folder, also when `LITENV_HOME` is somewhere shared.
+fn restrict_to_user(dir: &Path) -> Result<()> {
+    let who = run(
+        "whoami.exe",
+        &[
+            "/user".as_ref(),
+            "/fo".as_ref(),
+            "csv".as_ref(),
+            "/nh".as_ref(),
+        ],
+    )?;
+    let text = String::from_utf8_lossy(&who.stdout);
+    let sid = text
+        .trim()
+        .rsplit(',')
+        .next()
+        .map(|s| s.trim_matches('"'))
+        .filter(|s| s.starts_with("S-1-"))
+        .context("could not read the current user's SID from whoami")?;
+    let me = format!("*{sid}:(OI)(CI)F");
+    let out = run(
+        "icacls.exe",
+        &[
+            dir.as_os_str(),
+            "/inheritance:r".as_ref(),
+            "/grant:r".as_ref(),
+            me.as_ref(),
+            "*S-1-5-18:(OI)(CI)F".as_ref(),
+        ],
+    )?;
+    if !out.status.success() {
+        bail!("could not protect {}: {}", dir.display(), said(&out));
+    }
+    Ok(())
+}
+
+pub fn is_trusted(ca: &Ca) -> Result<bool> {
+    let out = run(
+        "certutil.exe",
+        &[
+            "-store".as_ref(),
+            "-user".as_ref(),
+            "Root".as_ref(),
+            ca.name.as_ref(),
+        ],
+    )?;
+    Ok(out.status.success())
+}
+
+// ---------- commands ----------
+
+/// `litenv trust`: create the CA if needed and add it to the user's trusted roots.
+pub fn trust(json: bool) -> Result<()> {
+    let home = crate::paths::home()?;
+    let ca = ensure_ca(&home)?;
+    let already = is_trusted(&ca)?;
+    if !already {
+        if !json {
+            println!("Windows will ask you to confirm adding '{}'.", ca.name);
+        }
+        let out = run(
+            "certutil.exe",
+            &[
+                "-addstore".as_ref(),
+                "-user".as_ref(),
+                "Root".as_ref(),
+                ca.cert_path.as_os_str(),
+            ],
+        )?;
+        if !out.status.success() || !is_trusted(&ca)? {
+            bail!(
+                "the CA was not added (was the Windows dialog cancelled?). Run `litenv trust` again.\n{}",
+                said(&out)
+            );
+        }
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({ "ok": true, "ca": ca.name, "file": ca.cert_path, "already_trusted": already })
+        );
+    } else if already {
+        println!("'{}' is already trusted", ca.name);
+    } else {
+        println!("trusted '{}'. Restart the browser if it was open.", ca.name);
+    }
+    Ok(())
+}
+
+/// `litenv untrust`: remove the CA from the trusted roots. The files stay, so `trust` reuses the same CA.
+pub fn untrust(json: bool) -> Result<()> {
+    let home = crate::paths::home()?;
+    let ca = load_ca(&home)?;
+    let mut removed = false;
+    if let Some(ca) = &ca
+        && is_trusted(ca)?
+    {
+        if !json {
+            println!("Windows will ask you to confirm removing '{}'.", ca.name);
+        }
+        let out = run(
+            "certutil.exe",
+            &[
+                "-delstore".as_ref(),
+                "-user".as_ref(),
+                "Root".as_ref(),
+                ca.name.as_ref(),
+            ],
+        )?;
+        if is_trusted(ca)? {
+            bail!(
+                "the CA is still trusted (was the Windows dialog cancelled?).\n{}",
+                said(&out)
+            );
+        }
+        removed = true;
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({ "ok": true, "removed": removed, "ca": ca.as_ref().map(|c| &c.name) })
+        );
+    } else if removed {
+        println!("removed the LitEnv CA from the trusted roots");
+    } else {
+        println!("nothing to remove: the LitEnv CA is not trusted");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ca_is_limited_to_dot_test() {
+        let p = ca_params("x");
+        let nc = p.name_constraints.unwrap();
+        assert!(matches!(
+            nc.permitted_subtrees.as_slice(),
+            [GeneralSubtree::DnsName(d)] if d == "test"
+        ));
+        assert!(nc.excluded_subtrees.is_empty());
+        assert!(matches!(
+            p.is_ca,
+            IsCa::Ca(BasicConstraints::Constrained(0))
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ca_is_created_once_and_signs_only_test_domains() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(load_ca(home.path()).unwrap().is_none());
+        let first = ensure_ca(home.path()).unwrap();
+        let pem = fs::read_to_string(&first.cert_path).unwrap();
+        let again = ensure_ca(home.path()).unwrap();
+        assert_eq!(first.name, again.name);
+        assert_eq!(pem, fs::read_to_string(&again.cert_path).unwrap());
+
+        let leaf = issue(home.path(), again, "app.test").unwrap();
+        assert!(
+            fs::read_to_string(&leaf.cert)
+                .unwrap()
+                .contains("BEGIN CERTIFICATE")
+        );
+        assert!(
+            fs::read_to_string(&leaf.key)
+                .unwrap()
+                .contains("PRIVATE KEY")
+        );
+        for bad in ["app.localhost", "example.com", "a/../b.test"] {
+            assert!(
+                issue(home.path(), ensure_ca(home.path()).unwrap(), bad).is_err(),
+                "{bad}"
+            );
+        }
+
+        // the PHP bundle holds the public roots first, then ours
+        assert!(php_ca_bundle(home.path()).unwrap().is_none());
+        fs::create_dir_all(home.path().join("conf")).unwrap();
+        fs::write(webconf::ca_bundle_path(home.path()), "PUBLIC ROOTS\n").unwrap();
+        let bundle = fs::read_to_string(php_ca_bundle(home.path()).unwrap().unwrap()).unwrap();
+        assert!(bundle.starts_with("PUBLIC ROOTS\n") && bundle.contains(pem.trim()));
+    }
+}

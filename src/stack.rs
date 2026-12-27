@@ -4,7 +4,7 @@
 //! Services: one shared `nginx`, and per project a pool of `php-<domain>-<n>` php-cgi processes.
 
 use crate::proc::{self, Supervisor, Svc};
-use crate::{config, hosts, install, paths, webconf};
+use crate::{config, hosts, install, paths, tls, webconf};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -17,6 +17,7 @@ use std::time::Duration;
 
 const NGINX: &str = "nginx";
 const HTTP_PORT: u16 = 80;
+const HTTPS_PORT: u16 = 443;
 const PORT_FROM: u16 = 9000;
 const PORT_TO: u16 = 9199;
 
@@ -145,6 +146,30 @@ fn svc_json(s: &Svc) -> Value {
     json!({ "name": s.name, "pid": s.pid, "port": s.port })
 }
 
+/// Certificate for `domain`, or the reason this site stays on HTTP. HTTPS never stops `up`.
+fn https_leaf(home: &Path, sup: &Supervisor, domain: &str) -> Result<tls::Leaf, String> {
+    if !domain.ends_with(".test") {
+        return Err("the LitEnv CA only covers .test domains".into());
+    }
+    // Our running nginx already holds 443 if any site listens on it. Otherwise only a bind test counts:
+    // a program on 0.0.0.0:443 does not stop us from taking 127.0.0.1:443.
+    let listen = format!("listen 127.0.0.1:{HTTPS_PORT} ssl;");
+    let ours = sup.running(NGINX).ok().flatten().is_some()
+        && site_files(&webconf::nginx_prefix(home).join("sites"))
+            .iter()
+            .any(|f| fs::read_to_string(f).is_ok_and(|s| s.contains(&listen)));
+    if !ours && TcpListener::bind(("127.0.0.1", HTTPS_PORT)).is_err() {
+        let who = crate::doctor::port_holder(HTTPS_PORT)
+            .map_or("another program".to_string(), |(pid, name)| {
+                format!("{name} (PID {pid})")
+            });
+        return Err(format!("port {HTTPS_PORT} is already in use by {who}"));
+    }
+    tls::ensure_ca(home)
+        .and_then(|ca| tls::issue(home, ca, domain))
+        .map_err(|e| format!("{e:#}"))
+}
+
 // ---------- up ----------
 
 fn up_impl(link: bool) -> Result<(Value, String)> {
@@ -189,6 +214,8 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
     if let Err(e) = webconf::ensure_ca_bundle(&home) {
         eprintln!("warning: no CA bundle ({e:#}); HTTPS calls made by PHP will fail");
     }
+    // Before php.ini: it lists the CA, which this creates on first use.
+    let leaf = https_leaf(&home, &sup, &domain);
     let ini = webconf::write_php_ini(&home, &php_dir, &php_ver)?;
 
     // Reuse the pool only if every worker is running and the count is right; otherwise rebuild it.
@@ -217,6 +244,7 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
         php_ports: &ports,
         listen_port: HTTP_PORT,
         nginx_dir: &nginx_dir,
+        tls: leaf.as_ref().ok().map(|l| (HTTPS_PORT, l)),
     };
     let (_, vhost) = webconf::write_nginx(&home, &nginx_dir, &site)?;
     if let Err(e) = webconf::nginx_test(&nginx_exe, &home) {
@@ -314,7 +342,26 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
         }
     };
 
-    let url = format!("http://{domain}");
+    let trusted = leaf.is_ok()
+        && tls::load_ca(&home)
+            .and_then(|ca| ca.map_or(Ok(false), |ca| tls::is_trusted(&ca)))
+            .unwrap_or(false);
+    // The https URL is only offered when a browser will accept it.
+    let url = format!("{}://{domain}", if trusted { "https" } else { "http" });
+    let (https, https_line) = match &leaf {
+        Ok(_) if trusted => (
+            json!({ "enabled": true, "trusted": true }),
+            "on".to_string(),
+        ),
+        Ok(_) => (
+            json!({ "enabled": true, "trusted": false, "fix": "litenv trust" }),
+            "on, but not trusted yet; run `litenv trust` once".to_string(),
+        ),
+        Err(why) => (
+            json!({ "enabled": false, "trusted": false, "reason": why }),
+            format!("off ({why})"),
+        ),
+    };
     let value = json!({
         "ok": true,
         "project": project.name,
@@ -322,11 +369,12 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
         "url": url,
         "php": { "version": php_ver, "workers": started.iter().map(svc_json).collect::<Vec<_>>() },
         "nginx": { "version": nginx_ver, "action": nginx_action, "pid": nginx_svc.pid },
+        "https": https,
         "hosts": hosts_state,
         "reused_php_pool": reuse,
     });
     let human = format!(
-        "up: {url}\n  php {php_ver}: {workers} workers on ports {}\n  nginx {nginx_ver} {nginx_action} (pid {})\n  hosts: {hosts_state}",
+        "up: {url}\n  php {php_ver}: {workers} workers on ports {}\n  nginx {nginx_ver} {nginx_action} (pid {})\n  https: {https_line}\n  hosts: {hosts_state}",
         ports
             .iter()
             .map(u16::to_string)

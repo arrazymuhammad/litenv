@@ -30,6 +30,7 @@ pub fn run(json: bool) -> Result<()> {
         checks.push(check_port(*port, label));
     }
     checks.push(check_hosts());
+    checks.push(check_https_ca());
     checks.push(check_home());
 
     let all_ok = checks.iter().all(|c| c.ok);
@@ -67,34 +68,40 @@ fn check_port(port: u16, label: &str) -> Check {
             fix: None,
         };
     }
-    match TcpListener::bind(("127.0.0.1", port)) {
-        Ok(_) => Check {
-            name,
-            ok: true,
-            detail: "free".into(),
-            fix: None,
-        },
-        Err(_) => {
-            let holder = port_holder(port);
-            let (detail, fix) = match holder {
-                Some((pid, proc)) => (
-                    format!("in use by {proc} (PID {pid})"),
-                    Some(format!(
-                        "stop {proc} (e.g. `taskkill /PID {pid}`) or pick another port"
-                    )),
-                ),
-                None => (
-                    "in use or not bindable".into(),
-                    Some("run `netstat -ano | findstr :PORT` to find the owner".into()),
-                ),
-            };
-            Check {
-                name,
-                ok: false,
-                detail,
-                fix,
-            }
-        }
+    // Bind and drop at once: a socket still open here would make `port_holder` report ourselves.
+    let bindable = TcpListener::bind(("127.0.0.1", port)).is_ok();
+    let holder = port_holder(port);
+    // Same rule as `up`: on 443 only the bind counts, because a listener on 0.0.0.0 (Laragon's Apache)
+    // does not stop us from taking 127.0.0.1. Elsewhere any listener is a conflict.
+    let (ok, detail, fix) = match (bindable, holder) {
+        (true, None) => (true, "free".to_string(), None),
+        (true, Some((pid, proc))) if port == 443 => (
+            true,
+            format!("LitEnv can bind 127.0.0.1, but {proc} (PID {pid}) also listens on this port"),
+            Some(format!(
+                "nothing to do for LitEnv; stop {proc} if it confuses which site answers"
+            )),
+        ),
+        (_, Some((pid, proc))) => (
+            false,
+            format!("in use by {proc} (PID {pid})"),
+            Some(format!(
+                "stop {proc} (e.g. `taskkill /PID {pid}`) or pick another port"
+            )),
+        ),
+        (false, None) => (
+            false,
+            "in use or not bindable".to_string(),
+            Some(format!(
+                "run `netstat -ano | findstr :{port}` to find the owner"
+            )),
+        ),
+    };
+    Check {
+        name,
+        ok,
+        detail,
+        fix,
     }
 }
 
@@ -159,6 +166,35 @@ fn check_hosts() -> Check {
                 "check that the hosts file exists and is not locked by another program".into(),
             ),
         },
+    }
+}
+
+/// Not trusting the CA is a choice, not a broken setup, so it never fails the run.
+fn check_https_ca() -> Check {
+    let name = "https CA".to_string();
+    let state = paths::home().and_then(|h| match crate::tls::load_ca(&h)? {
+        None => Ok(None),
+        Some(ca) => Ok(Some((crate::tls::is_trusted(&ca)?, ca.name))),
+    });
+    let (ok, detail, fix) = match state {
+        Ok(Some((true, ca))) => (true, format!("'{ca}' is trusted"), None),
+        Ok(Some((false, ca))) => (
+            true,
+            format!("'{ca}' is not trusted; browsers will warn on https://*.test"),
+            Some("run `litenv trust`".to_string()),
+        ),
+        Ok(None) => (
+            true,
+            "not created yet".to_string(),
+            Some("run `litenv trust` to use https://*.test".to_string()),
+        ),
+        Err(e) => (false, format!("{e:#}"), None),
+    };
+    Check {
+        name,
+        ok,
+        detail,
+        fix,
     }
 }
 

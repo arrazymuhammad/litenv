@@ -6,6 +6,7 @@ mod paths;
 mod proc;
 mod registry;
 mod stack;
+mod tls;
 mod webconf;
 
 use anyhow::Result;
@@ -30,6 +31,16 @@ enum Command {
     /// Check ports, hosts file permission, and home directory
     Doctor {
         /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Trust the LitEnv CA so https://*.test works (once; Windows asks to confirm)
+    Trust {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove the LitEnv CA from the trusted roots
+    Untrust {
         #[arg(long)]
         json: bool,
     },
@@ -138,6 +149,8 @@ fn main() {
         &cli.command,
         Command::Doctor { json: true }
             | Command::Status { json: true }
+            | Command::Trust { json: true }
+            | Command::Untrust { json: true }
             | Command::Install { json: true, .. }
             | Command::Uninstall { json: true, .. }
             | Command::Use { json: true, .. }
@@ -164,6 +177,8 @@ fn run(cli: Cli) -> Result<()> {
         Command::Init { force } => config::init(force),
         Command::Doctor { json } => doctor::run(json),
         Command::Status { json } => config::status(json),
+        Command::Trust { json } => tls::trust(json),
+        Command::Untrust { json } => tls::untrust(json),
         Command::Link { dry_run } => hosts::link(dry_run),
         Command::Unlink { dry_run } => hosts::unlink(dry_run),
         Command::Install {

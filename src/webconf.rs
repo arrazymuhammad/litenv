@@ -190,6 +190,8 @@ pub struct Site<'a> {
     pub php_ports: &'a [u16],
     pub listen_port: u16,
     pub nginx_dir: &'a Path,
+    /// Also serve HTTPS: port and certificate.
+    pub tls: Option<(u16, &'a crate::tls::Leaf)>,
 }
 
 impl Site<'_> {
@@ -212,7 +214,19 @@ impl Site<'_> {
         let (root, nd) = (fwd(self.docroot), fwd(self.nginx_dir));
         check_value("web root", &root)?;
         check_value("nginx folder", &nd)?;
+        let tls = match self.tls {
+            None => String::new(),
+            Some((port, leaf)) => {
+                let (cert, key) = (fwd(&leaf.cert), fwd(&leaf.key));
+                check_value("certificate", &cert)?;
+                check_value("certificate key", &key)?;
+                format!(
+                    "    listen 127.0.0.1:{port} ssl;\n    http2 on;\n    ssl_protocols TLSv1.2 TLSv1.3;\n    ssl_certificate \"{cert}\";\n    ssl_certificate_key \"{key}\";\n"
+                )
+            }
+        };
         Ok(VHOST
+            .replace("@TLS@", &tls)
             .replace("@DOMAIN@", self.domain)
             .replace("@UPSTREAM@", &upstream)
             .replace("@SERVERS@", &servers)
@@ -229,7 +243,7 @@ upstream @UPSTREAM@ {
 
 server {
     listen 127.0.0.1:@LISTEN@;
-    server_name @DOMAIN@;
+@TLS@    server_name @DOMAIN@;
     root "@ROOT@";
     index index.php index.html;
 
@@ -301,8 +315,11 @@ pub fn write_nginx(home: &Path, nginx_dir: &Path, site: &Site) -> Result<(PathBu
 }
 
 pub fn write_php_ini(home: &Path, php_dir: &Path, version: &str) -> Result<PathBuf> {
-    let ca = ca_bundle_path(home);
-    let ca = ca.is_file().then_some(ca);
+    // With a LitEnv CA present, PHP also has to trust https://*.test.
+    let ca = match crate::tls::php_ca_bundle(home)? {
+        Some(p) => Some(p),
+        None => Some(ca_bundle_path(home)).filter(|p| p.is_file()),
+    };
     let ini = php_ini(php_dir, &available_extensions(php_dir), ca.as_deref())?;
     let dir = home.join("conf").join("php").join(version);
     fs::create_dir_all(&dir)?;
@@ -343,6 +360,7 @@ mod tests {
             php_ports: &[9000, 9001],
             listen_port: 80,
             nginx_dir: nd,
+            tls: None,
         }
     }
 
@@ -425,6 +443,23 @@ mod tests {
         assert!(v.contains(r#"include "C:/n/nginx/conf/fastcgi_params";"#));
         // dotfiles other than .well-known are not served
         assert!(v.contains(r"location ~ /\.(?!well-known)"));
+    }
+
+    #[test]
+    fn vhost_adds_https_only_when_asked() {
+        let (root, nd) = (Path::new("D:/a/public"), Path::new("C:/n"));
+        assert!(!site("app.test", root, nd).vhost().unwrap().contains("ssl"));
+        let leaf = crate::tls::Leaf {
+            cert: PathBuf::from(r"C:\h\ca\sites\app.test.crt"),
+            key: PathBuf::from(r"C:\h\ca\sites\app.test.key"),
+        };
+        let mut s = site("app.test", root, nd);
+        s.tls = Some((443, &leaf));
+        let v = s.vhost().unwrap();
+        assert!(v.contains("listen 127.0.0.1:80;"));
+        assert!(v.contains("listen 127.0.0.1:443 ssl;\n    http2 on;"));
+        assert!(v.contains(r#"ssl_certificate "C:/h/ca/sites/app.test.crt";"#));
+        assert!(v.contains(r#"ssl_certificate_key "C:/h/ca/sites/app.test.key";"#));
     }
 
     #[test]
@@ -546,6 +581,21 @@ mod tests {
         fs::write(proj.path().join(".env"), "SECRET=1").unwrap();
         fs::write(proj.path().join("public/.env"), "SECRET=1").unwrap();
 
+        // HTTPS with a throwaway CA; it is never added to the Windows trust store.
+        fs::create_dir_all(home.path().join("conf")).unwrap();
+        fs::copy(
+            ca_bundle_path(&bins.join("..")),
+            ca_bundle_path(home.path()),
+        )
+        .unwrap();
+        let ca = crate::tls::ensure_ca(home.path()).unwrap();
+        let ca_file = ca.cert_path.clone();
+        let leaf = crate::tls::issue(home.path(), ca, "app.test").unwrap();
+        fs::write(
+            proj.path().join("public/call.php"),
+            "<?php $c = curl_init('https://app.test:8443/'); curl_setopt_array($c, [CURLOPT_RESOLVE => ['app.test:8443:127.0.0.1'], CURLOPT_RETURNTRANSFER => true]); $r = curl_exec($c); echo $r === false ? curl_error($c) : $r;",
+        )
+        .unwrap();
         let ini = write_php_ini(home.path(), &php_dir, "8.3.38").unwrap();
         let root = docroot(proj.path(), "public").unwrap();
         let st = Site {
@@ -554,6 +604,7 @@ mod tests {
             php_ports: &PORTS,
             listen_port: 8088,
             nginx_dir: &nginx_dir,
+            tls: Some((8443, &leaf)),
         };
         write_nginx(home.path(), &nginx_dir, &st).unwrap();
         nginx_test(&nginx_dir.join("nginx.exe"), home.path()).unwrap();
@@ -610,6 +661,20 @@ mod tests {
                 body.starts_with("hello 8.3.38 1,1,1,1,1 app.test"),
                 "{body}"
             );
+            // HTTPS: Windows curl accepts the leaf under our CA, and PHP does too through its bundle
+            let out = Command::new("C:/Windows/System32/curl.exe")
+                .args(["-sS", "--ssl-revoke-best-effort", "--cacert"])
+                .arg(&ca_file)
+                .args(["--resolve", "app.test:8443:127.0.0.1"])
+                .args(["-w", " http/%{http_version}", "https://app.test:8443/"])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            println!("curl https: {text}{}", String::from_utf8_lossy(&out.stderr));
+            assert!(text.starts_with("hello 8.3.38"), "{text}");
+            let from_php = get("/call.php").text().unwrap();
+            println!("php https: {from_php}");
+            assert!(from_php.starts_with("hello 8.3.38"), "{from_php}");
             // front-controller fallback: an unknown path reaches index.php
             assert!(get("/no/such/route").text().unwrap().starts_with("hello"));
             assert_eq!(get("/.env").status(), 403, "dotfiles must not be served");
