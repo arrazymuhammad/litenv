@@ -3,7 +3,10 @@ mod doctor;
 mod hosts;
 mod install;
 mod paths;
+mod proc;
 mod registry;
+mod stack;
+mod webconf;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -82,6 +85,48 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Start this project: php-cgi workers, nginx, and the hosts entry
+    Up {
+        /// Do not touch the hosts file (no UAC prompt); reach the site with a Host header instead
+        #[arg(long)]
+        no_hosts: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop this project's services (nginx stops when no project is left)
+    Down {
+        /// Stop every project and nginx
+        #[arg(long)]
+        all: bool,
+        /// Also remove the project's hosts entry (needs UAC)
+        #[arg(long)]
+        unlink: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Down, then up
+    Restart {
+        #[arg(long)]
+        no_hosts: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List LitEnv services and whether they are running
+    Ps {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a service log (default: nginx-error); names come from `litenv ps` or the logs folder
+    Logs {
+        /// e.g. nginx-error, nginx-access, nginx, php-myapp.test-1
+        name: Option<String>,
+        /// How many lines
+        #[arg(short = 'n', long, default_value_t = 50)]
+        lines: usize,
+        /// Keep printing new lines
+        #[arg(short, long)]
+        follow: bool,
+    },
     /// Internal: elevated hosts-file edit started by link/unlink after the UAC prompt
     #[command(hide = true)]
     HostsApply { action: String, domain: String },
@@ -96,6 +141,10 @@ fn main() {
             | Command::Install { json: true, .. }
             | Command::Uninstall { json: true, .. }
             | Command::Use { json: true, .. }
+            | Command::Up { json: true, .. }
+            | Command::Down { json: true, .. }
+            | Command::Restart { json: true, .. }
+            | Command::Ps { json: true }
     );
     if let Err(e) = run(cli) {
         if json {
@@ -141,6 +190,15 @@ fn run(cli: Cli) -> Result<()> {
             version,
             json,
         } => config::use_version(&tool, &version, json),
+        Command::Up { no_hosts, json } => stack::up(!no_hosts, json),
+        Command::Down { all, unlink, json } => stack::down(all, unlink, json),
+        Command::Restart { no_hosts, json } => stack::restart(!no_hosts, json),
+        Command::Ps { json } => stack::ps(json),
+        Command::Logs {
+            name,
+            lines,
+            follow,
+        } => stack::logs(name.as_deref(), lines, follow),
         Command::HostsApply { action, domain } => hosts::apply_elevated(&action, &domain),
     }
 }

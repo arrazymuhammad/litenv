@@ -1,7 +1,6 @@
 use crate::{config, paths};
 use anyhow::{Context, Result, bail};
 use std::io::ErrorKind;
-use std::process::Command;
 
 const MARK: &str = "# litenv";
 
@@ -90,21 +89,68 @@ pub fn apply_elevated(action: &str, domain: &str) -> Result<()> {
 }
 
 /// Re-run this executable through UAC (one prompt) for the hosts-file step only.
+/// Native `ShellExecuteExW` with the "runas" verb: no PowerShell, same behaviour from cmd, PowerShell and Git Bash.
+#[cfg(windows)]
 fn elevate(action: Action, domain: &str) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{
+        SEE_MASK_NO_CONSOLE, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+    const ERROR_CANCELLED: u32 = 1223;
+
+    let wide = |s: &std::ffi::OsStr| -> Vec<u16> { s.encode_wide().chain([0]).collect() };
     let exe = std::env::current_exe().context("cannot find litenv.exe path")?;
-    let exe = exe.to_string_lossy().replace('\'', "''");
-    let script = format!(
-        "Start-Process -FilePath '{exe}' -ArgumentList 'hosts-apply','{}','{domain}' -Verb RunAs -WindowStyle Hidden -Wait",
-        action.as_str()
+    // `domain` passed check_domain (letters, digits, '-', '.') and `action` is a fixed word, so no quoting is needed.
+    let params = format!("hosts-apply {} {domain}", action.as_str());
+    let (verb, file, params) = (
+        wide("runas".as_ref()),
+        wide(exe.as_os_str()),
+        wide(params.as_ref()),
     );
-    let status = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .status()
-        .context("starting powershell for elevation")?;
-    if !status.success() {
-        bail!("elevation was cancelled or denied (UAC); the hosts file was not changed");
+
+    // SAFETY: an all-zero SHELLEXECUTEINFOW is valid (null pointers, zero flags); the fields we need are set below.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NO_CONSOLE;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = params.as_ptr();
+    info.nShow = 0; // SW_HIDE
+
+    // SAFETY: `info` is fully initialised and the three wide strings outlive the call.
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        // SAFETY: reads the calling thread's last error.
+        let code = unsafe { GetLastError() };
+        if code == ERROR_CANCELLED {
+            bail!("elevation was cancelled or denied (UAC); the hosts file was not changed");
+        }
+        bail!("could not start the elevated helper (Windows error {code})");
+    }
+    if info.hProcess.is_null() {
+        bail!("the elevated helper did not return a process handle");
+    }
+    // SAFETY: `hProcess` is a valid handle we own because of SEE_MASK_NOCLOSEPROCESS; it is closed below.
+    let (waited, ok, exit) = unsafe {
+        let waited = WaitForSingleObject(info.hProcess, 120_000);
+        let mut exit = 1u32;
+        let ok = GetExitCodeProcess(info.hProcess, &mut exit) != 0;
+        CloseHandle(info.hProcess);
+        (waited, ok, exit)
+    };
+    if waited != WAIT_OBJECT_0 {
+        bail!("the elevated helper did not finish within 2 minutes");
+    }
+    if !ok || exit != 0 {
+        bail!("the elevated helper failed (exit code {exit}); the hosts file may be unchanged");
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn elevate(_action: Action, _domain: &str) -> Result<()> {
+    bail!("editing the hosts file needs root; run `sudo litenv link`")
 }
 
 fn run(action: Action, dry_run: bool) -> Result<()> {
@@ -137,25 +183,44 @@ fn run(action: Action, dry_run: bool) -> Result<()> {
         return Ok(());
     }
 
-    match apply_direct(action, &domain) {
+    apply(action, &domain)?;
+    println!("{done_msg}");
+    Ok(())
+}
+
+/// Writes the hosts file, asking for UAC if needed. Prints nothing on stdout.
+fn apply(action: Action, domain: &str) -> Result<()> {
+    match apply_direct(action, domain) {
         Ok(_) => {}
         Err(e) if e.kind() == ErrorKind::PermissionDenied => {
             eprintln!("hosts file needs Administrator: asking Windows for permission (UAC)...");
-            elevate(action, &domain)?;
+            elevate(action, domain)?;
             // The elevated window prints nothing we can see, so verify by reading the file again.
             let after = read_hosts()?;
             let ok = match action {
-                Action::Add => is_linked(&after, &domain),
-                Action::Remove => !is_linked(&after, &domain),
+                Action::Add => is_linked(&after, domain),
+                Action::Remove => !is_linked(&after, domain),
             };
             if !ok {
                 bail!("the elevated step finished but the hosts file is unchanged");
             }
         }
-        Err(e) => return Err(e).with_context(|| format!("writing {}", path.display())),
+        Err(e) => {
+            return Err(e).with_context(|| format!("writing {}", paths::hosts_file().display()));
+        }
     }
-    println!("{done_msg}");
     Ok(())
+}
+
+/// Silent link/unlink for `up`/`down`. Returns true if the hosts file had to change.
+pub fn ensure(add: bool, domain: &str) -> Result<bool> {
+    config::check_domain(domain)?;
+    let action = if add { Action::Add } else { Action::Remove };
+    if plan(&read_hosts()?, action, domain).is_none() {
+        return Ok(false);
+    }
+    apply(action, domain)?;
+    Ok(true)
 }
 
 pub fn link(dry_run: bool) -> Result<()> {

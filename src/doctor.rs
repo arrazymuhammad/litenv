@@ -56,6 +56,17 @@ pub fn run(json: bool) -> Result<()> {
 
 fn check_port(port: u16, label: &str) -> Check {
     let name = format!("port {port} ({label})");
+    // Our own services are expected to hold their ports; that is not a conflict.
+    if let Ok(list) = crate::proc::Supervisor::new(paths::home().unwrap_or_default()).list()
+        && let Some((s, _)) = list.iter().find(|(s, up)| *up && s.port == Some(port))
+    {
+        return Check {
+            name,
+            ok: true,
+            detail: format!("in use by LitEnv's {} (PID {})", s.name, s.pid),
+            fix: None,
+        };
+    }
     match TcpListener::bind(("127.0.0.1", port)) {
         Ok(_) => Check {
             name,
@@ -88,7 +99,7 @@ fn check_port(port: u16, label: &str) -> Check {
 }
 
 /// Find the PID and image name listening on a port (Windows: netstat + tasklist).
-fn port_holder(port: u16) -> Option<(u32, String)> {
+pub fn port_holder(port: u16) -> Option<(u32, String)> {
     if !cfg!(windows) {
         return None;
     }

@@ -796,6 +796,7 @@ dependencies = [
  "tempfile",
  "toml",
  "toml_edit",
+ "windows-sys 0.101.0",
  "zip",
 ]
 

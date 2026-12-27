@@ -17,7 +17,7 @@ use std::time::Duration;
 /// Refuse archives that claim to expand past this (zip-bomb guard).
 const MAX_UNPACKED: u64 = 8 * 1024 * 1024 * 1024;
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -133,6 +133,13 @@ fn installed_versions(root: &Path, tool: &str) -> Vec<String> {
         .collect();
     v.sort_by_key(|n| std::cmp::Reverse(registry::parse_ver(n)));
     v
+}
+
+/// Newest installed version of `tool` (matching `req` if given), or None.
+pub fn installed_newest(tool: &str, req: Option<&str>) -> Result<Option<String>> {
+    Ok(installed_versions(&paths::bin_dir()?, tool)
+        .into_iter()
+        .find(|v| req.is_none_or(|r| registry::matches_req(v, r))))
 }
 
 /// Installed versions of `tool` that match a version or series.

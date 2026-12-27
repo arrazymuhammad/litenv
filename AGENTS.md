@@ -24,6 +24,10 @@ It is designed to be driven by both humans and AI agents.
 | `litenv install --list [--json]` | tools LitEnv can install (php, nginx, node, composer, mariadb, postgres, mailpit) |
 | `litenv install <tool> [version] [--dry-run] [--json]` | download from the vendor's official index, verify SHA-256, install to `bin\<tool>\<version>`. Version is a series (`8.3`, `22`, `12.3`) or exact; default is the newest stable/LTS (for php: the version in `litenv.toml`). `--dry-run` prints source and checksum only |
 | `litenv uninstall <tool> <version> [--dry-run] [--json]` | remove an installed version (`8.3` or exact; must match exactly one). The download cache is kept |
+| `litenv up [--no-hosts] [--json]` | start this project: php-cgi pool + shared nginx, link the domain. Prints `{"ok":true,"url","php":{"workers":[...]},"nginx":{...},"hosts"}`. Missing tools fail with `Fix: litenv install ...`. `--no-hosts` avoids the UAC prompt |
+| `litenv down [--all] [--unlink] [--json]` | stop this project (nginx stops with the last one); `--all` stops everything |
+| `litenv restart [--no-hosts] [--json]`, `litenv ps [--json]` | restart; list services with `running` true/false |
+| `litenv logs [name] [-n 50] [-f]` | plain-text log tail (default `nginx-error`; an unknown name lists the available ones) |
 | `litenv use <tool> <version> [--json]` | pin php, mariadb or postgres for this project in `litenv.toml` (the version must be installed; comments in the file are kept) |
 | `litenv link [--dry-run]` | add `127.0.0.1 <domain> # litenv` to the hosts file (needs Administrator) |
 | `litenv unlink [--dry-run]` | remove that line |
