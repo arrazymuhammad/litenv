@@ -1,5 +1,8 @@
 mod config;
+mod db;
+mod dbcmd;
 mod doctor;
+mod dotenv;
 mod hosts;
 mod install;
 mod paths;
@@ -122,6 +125,16 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Create, list, drop, back up and restore databases
+    Db {
+        #[command(subcommand)]
+        action: dbcmd::Action,
+        /// mariadb or postgres. Default: `[db] engine` in litenv.toml
+        #[arg(long, global = true)]
+        engine: Option<String>,
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// List LitEnv services and whether they are running
     Ps {
         #[arg(long)]
@@ -158,6 +171,7 @@ fn main() {
             | Command::Down { json: true, .. }
             | Command::Restart { json: true, .. }
             | Command::Ps { json: true }
+            | Command::Db { json: true, .. }
     );
     if let Err(e) = run(cli) {
         if json {
@@ -209,6 +223,11 @@ fn run(cli: Cli) -> Result<()> {
         Command::Down { all, unlink, json } => stack::down(all, unlink, json),
         Command::Restart { no_hosts, json } => stack::restart(!no_hosts, json),
         Command::Ps { json } => stack::ps(json),
+        Command::Db {
+            action,
+            engine,
+            json,
+        } => dbcmd::run_action(action, engine.as_deref(), json),
         Command::Logs {
             name,
             lines,

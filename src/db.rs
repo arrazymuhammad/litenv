@@ -1,0 +1,361 @@
+//! M4: the database servers. One per engine and LitEnv home, shared by every project, on 127.0.0.1 only.
+//!
+//! The admin account has no password (what Laragon does, and what a fresh Laravel `.env` expects); the
+//! servers are not reachable from other machines. Data lives in `data/<engine>/<series>` and is never
+//! deleted here.
+
+use crate::proc::{self, Supervisor, Svc};
+use crate::{install, stack, webconf};
+use anyhow::{Context, Result, bail};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    Mariadb,
+    Postgres,
+}
+
+impl Engine {
+    pub const ALL: [Engine; 2] = [Engine::Mariadb, Engine::Postgres];
+
+    /// Same name for `[db] engine`, the installable tool, the service and the log file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Engine::Mariadb => "mariadb",
+            Engine::Postgres => "postgres",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Engine> {
+        Engine::ALL.into_iter().find(|e| e.name() == name)
+    }
+
+    pub fn port(self) -> u16 {
+        match self {
+            Engine::Mariadb => 3306,
+            Engine::Postgres => 5432,
+        }
+    }
+
+    pub fn user(self) -> &'static str {
+        match self {
+            Engine::Mariadb => "root",
+            Engine::Postgres => "postgres",
+        }
+    }
+
+    /// Data files are compatible within a series: `12.3` for MariaDB, the major number for PostgreSQL.
+    fn series(self, version: &str) -> String {
+        let parts = match self {
+            Engine::Mariadb => 2,
+            Engine::Postgres => 1,
+        };
+        version.split('.').take(parts).collect::<Vec<_>>().join(".")
+    }
+
+    fn data_dir(self, home: &Path, version: &str) -> PathBuf {
+        home.join("data")
+            .join(self.name())
+            .join(self.series(version))
+    }
+
+    fn server_exe(self) -> &'static str {
+        match self {
+            Engine::Mariadb => "mariadbd.exe",
+            Engine::Postgres => "postgres.exe",
+        }
+    }
+
+    /// A file or folder that only a finished data folder has.
+    fn marker(self) -> &'static str {
+        match self {
+            Engine::Mariadb => "mysql",
+            Engine::Postgres => "PG_VERSION",
+        }
+    }
+
+    /// The command that creates the system tables in `dir`.
+    fn init_cmd(self, bin: &Path, dir: &Path) -> Command {
+        match self {
+            Engine::Mariadb => {
+                let mut c = Command::new(bin.join("mariadb-install-db.exe"));
+                c.arg(format!("--datadir={}", dir.display()));
+                c
+            }
+            Engine::Postgres => {
+                let mut c = Command::new(bin.join("initdb.exe"));
+                c.args([
+                    "-U",
+                    self.user(),
+                    "-A",
+                    "trust",
+                    "-E",
+                    "UTF8",
+                    "--no-locale",
+                ])
+                .arg("-D")
+                .arg(dir);
+                c
+            }
+        }
+    }
+
+    fn server_args(self, home: &Path, data: &Path) -> Result<Vec<String>> {
+        Ok(match self {
+            Engine::Mariadb => {
+                let conf = home.join("conf").join("mariadb");
+                fs::create_dir_all(&conf)?;
+                let conf = conf.join("my.ini");
+                fs::write(&conf, my_ini(data)?)?;
+                // --defaults-file must come first; it also keeps a stray C:\my.ini from being read.
+                vec![
+                    format!("--defaults-file={}", conf.display()),
+                    "--console".into(),
+                ]
+            }
+            Engine::Postgres => vec![
+                "-D".into(),
+                data.display().to_string(),
+                "-p".into(),
+                self.port().to_string(),
+                "-c".into(),
+                "listen_addresses=127.0.0.1".into(),
+            ],
+        })
+    }
+
+    /// The clean shutdown, run with the tools next to the running server.
+    fn shutdown_cmd(self, bin: &Path, data: &Path) -> Command {
+        match self {
+            Engine::Mariadb => {
+                let mut c = Command::new(bin.join("mariadb-admin.exe"));
+                c.args(["--no-defaults", "--protocol=tcp", "-h", "127.0.0.1"])
+                    .args([
+                        "-u",
+                        self.user(),
+                        "-P",
+                        &self.port().to_string(),
+                        "shutdown",
+                    ]);
+                c
+            }
+            Engine::Postgres => {
+                let mut c = Command::new(bin.join("pg_ctl.exe"));
+                c.args(["stop", "-m", "fast", "-D"]).arg(data);
+                c
+            }
+        }
+    }
+
+    /// PostgreSQL opens its port while it still answers "the database system is starting up".
+    fn wait_ready(self, bin: &Path, limit: Duration) -> bool {
+        let end = Instant::now() + limit;
+        if !proc::wait_port(self.port(), limit) {
+            return false;
+        }
+        if self == Engine::Mariadb {
+            return true;
+        }
+        loop {
+            let ready = Command::new(bin.join("pg_isready.exe"))
+                .args(["-q", "-h", "127.0.0.1", "-p", &self.port().to_string()])
+                .status()
+                .is_ok_and(|s| s.success());
+            if ready || Instant::now() >= end {
+                return ready;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+pub struct Started {
+    pub engine: Engine,
+    pub version: String,
+    pub svc: Svc,
+    /// false when it was already running
+    pub fresh: bool,
+    /// The `bin` folder of the running server, with its client tools.
+    pub bin: PathBuf,
+}
+
+/// `bin/<engine>/<version>/bin/<server>.exe` -> `<version>`.
+fn version_of(exe: &str) -> String {
+    Path::new(exe)
+        .ancestors()
+        .nth(2)
+        .and_then(Path::file_name)
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn bin_of(exe: &str) -> PathBuf {
+    Path::new(exe)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
+}
+
+fn my_ini(data: &Path) -> Result<String> {
+    let data = webconf::fwd(data);
+    // Inside quotes only a quote or a line break could change the meaning.
+    if data.contains(['"', '\n', '\r']) {
+        bail!("the data folder path '{data}' cannot be written to a config file");
+    }
+    Ok(format!(
+        "# Generated by litenv. Edits are overwritten the next time `litenv up` runs.\n\
+[mysqld]\ndatadir=\"{data}\"\nport={}\nbind-address=127.0.0.1\ncharacter-set-server=utf8mb4\n",
+        Engine::Mariadb.port()
+    ))
+}
+
+/// Create the data folder on first use. Built in a side folder and renamed, so a failed run leaves no
+/// half-made data folder behind, and an existing folder is never touched.
+fn init_data(engine: Engine, dir: &Path, bin: &Path) -> Result<()> {
+    if dir.join(engine.marker()).exists() {
+        return Ok(());
+    }
+    if dir.exists() {
+        bail!(
+            "{} exists but is not a {} data folder; move it away and try again",
+            dir.display(),
+            engine.name()
+        );
+    }
+    let tmp = dir.with_extension("init");
+    if tmp.exists() {
+        fs::remove_dir_all(&tmp).with_context(|| format!("removing {}", tmp.display()))?;
+    }
+    fs::create_dir_all(dir.parent().context("data folder")?)?;
+    eprintln!(
+        "creating the {} data folder (first run only)",
+        engine.name()
+    );
+    let out = engine
+        .init_cmd(bin, &tmp)
+        .output()
+        .with_context(|| format!("initialising {}", engine.name()))?;
+    if !out.status.success() {
+        bail!(
+            "{} could not create its data folder:\n{}\n{}",
+            engine.name(),
+            String::from_utf8_lossy(&out.stdout).trim(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    fs::rename(&tmp, dir).with_context(|| format!("moving {} into place", tmp.display()))?;
+    Ok(())
+}
+
+/// Start the server (version request from `[db] version`), or return the one already running.
+pub fn start(home: &Path, sup: &Supervisor, engine: Engine, req: Option<&str>) -> Result<Started> {
+    let name = engine.name();
+    let Some(version) = install::installed_newest(name, req)? else {
+        let r = req.map(|r| format!(" {r}")).unwrap_or_default();
+        bail!("{name}{r} is not installed. Fix: litenv install {name}{r}");
+    };
+
+    if let Some(svc) = sup.running(name)? {
+        let running = version_of(&svc.exe);
+        if req.is_some() && engine.series(&running) != engine.series(&version) {
+            bail!(
+                "{name} {running} is running but this project wants {version}. Run `litenv down --all` first"
+            );
+        }
+        return Ok(Started {
+            engine,
+            version: running,
+            bin: bin_of(&svc.exe),
+            svc,
+            fresh: false,
+        });
+    }
+
+    let port = engine.port();
+    if stack::port_busy(port) {
+        let who = crate::doctor::port_holder(port)
+            .map_or("another program".to_string(), |(pid, name)| {
+                format!("{name} (PID {pid})")
+            });
+        bail!("port {port} is already in use by {who}; stop it and try again");
+    }
+
+    let bin = install::install_dir(name, &version)?.join("bin");
+    let data = engine.data_dir(home, &version);
+    init_data(engine, &data, &bin)?;
+    let args = engine.server_args(home, &data)?;
+    let svc = sup.start(
+        name,
+        &bin.join(engine.server_exe()),
+        &args,
+        &data,
+        Some(port),
+    )?;
+    if !engine.wait_ready(&bin, Duration::from_secs(30)) {
+        let log = stack::tail_lines(&sup.log_path(name), 10);
+        let _ = sup.stop(name, None, Duration::ZERO);
+        bail!(
+            "{name} did not become ready on port {port}. Log {}:\n{log}",
+            sup.log_path(name).display()
+        );
+    }
+    Ok(Started {
+        engine,
+        version,
+        svc,
+        fresh: true,
+        bin,
+    })
+}
+
+/// Clean shutdown, terminate if that does not work. False if it was not running.
+pub fn stop(home: &Path, sup: &Supervisor, engine: Engine) -> Result<bool> {
+    let graceful = sup.running(engine.name())?.map(|svc| {
+        let data = engine.data_dir(home, &version_of(&svc.exe));
+        engine.shutdown_cmd(&bin_of(&svc.exe), &data)
+    });
+    sup.stop(engine.name(), graceful, Duration::from_secs(30))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_is_kept_per_series() {
+        assert_eq!(Engine::Mariadb.series("12.3.4"), "12.3");
+        assert_eq!(Engine::Postgres.series("19.0"), "19");
+        let d = Engine::Mariadb.data_dir(Path::new("h"), "11.8.2");
+        assert!(d.ends_with("data/mariadb/11.8"));
+    }
+
+    #[test]
+    fn servers_listen_on_localhost_only() {
+        let s = my_ini(Path::new(r"C:\Users\A B\.litenv\data\mariadb\12.3")).unwrap();
+        assert!(s.contains("bind-address=127.0.0.1\n"));
+        assert!(s.contains("datadir=\"C:/Users/A B/.litenv/data/mariadb/12.3\"\n"));
+        assert!(my_ini(Path::new("a\"b")).is_err());
+        let pg = Engine::Postgres
+            .server_args(Path::new("h"), Path::new("d"))
+            .unwrap();
+        assert!(pg.contains(&"listen_addresses=127.0.0.1".to_string()));
+    }
+
+    #[test]
+    fn version_comes_from_the_server_path() {
+        assert_eq!(version_of("h/bin/postgres/19.0/bin/postgres.exe"), "19.0");
+    }
+
+    #[test]
+    fn a_foreign_data_folder_is_left_alone() {
+        for engine in Engine::ALL {
+            let d = tempfile::tempdir().unwrap();
+            fs::write(d.path().join("keep.txt"), "x").unwrap();
+            assert!(init_data(engine, d.path(), Path::new("no-such")).is_err());
+            assert!(d.path().join("keep.txt").is_file());
+        }
+    }
+}

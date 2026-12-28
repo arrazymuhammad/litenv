@@ -4,7 +4,7 @@
 //! Services: one shared `nginx`, and per project a pool of `php-<domain>-<n>` php-cgi processes.
 
 use crate::proc::{self, Supervisor, Svc};
-use crate::{config, hosts, install, paths, tls, webconf};
+use crate::{config, db, hosts, install, paths, tls, webconf};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -40,7 +40,7 @@ fn project_workers(sup: &Supervisor, domain: &str) -> Result<Vec<(Svc, bool)>> {
 }
 
 /// Something is listening on, or has bound, 127.0.0.1:`port`.
-fn port_busy(port: u16) -> bool {
+pub(crate) fn port_busy(port: u16) -> bool {
     proc::wait_port(port, Duration::from_millis(250))
         || TcpListener::bind(("127.0.0.1", port)).is_err()
 }
@@ -127,7 +127,7 @@ fn wait_site_live(domain: &str, limit: Duration) -> bool {
 }
 
 /// Last `n` lines of a file (reads at most the final 256 KB).
-fn tail_lines(path: &Path, n: usize) -> String {
+pub(crate) fn tail_lines(path: &Path, n: usize) -> String {
     let Ok(mut f) = fs::File::open(path) else {
         return String::new();
     };
@@ -214,6 +214,34 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
     if let Err(e) = webconf::ensure_ca_bundle(&home) {
         eprintln!("warning: no CA bundle ({e:#}); HTTPS calls made by PHP will fail");
     }
+    // The database goes first: if it cannot start, nothing of this site has been started yet.
+    let database = match &project.db {
+        Some(d) => db::Engine::from_name(&d.engine)
+            .map(|e| db::start(&home, &sup, e, d.version.as_deref()))
+            .transpose()?,
+        None => None,
+    };
+    let (db_json, db_line) = match (&database, &project.db) {
+        (Some(d), _) => (
+            json!({
+                "engine": d.engine.name(), "version": d.version, "host": "127.0.0.1",
+                "port": d.engine.port(), "user": d.engine.user(), "password": "", "pid": d.svc.pid,
+                "action": if d.fresh { "started" } else { "running" },
+            }),
+            format!(
+                "{} {} on 127.0.0.1:{} (user {}, no password)",
+                d.engine.name(),
+                d.version,
+                d.engine.port(),
+                d.engine.user()
+            ),
+        ),
+        (None, Some(d)) => {
+            let why = format!("litenv does not run '{}' yet", d.engine);
+            (json!({ "engine": d.engine, "reason": why }), why)
+        }
+        (None, None) => (Value::Null, "none".to_string()),
+    };
     // Before php.ini: it lists the CA, which this creates on first use.
     let leaf = https_leaf(&home, &sup, &domain);
     let ini = webconf::write_php_ini(&home, &php_dir, &php_ver)?;
@@ -370,11 +398,12 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
         "php": { "version": php_ver, "workers": started.iter().map(svc_json).collect::<Vec<_>>() },
         "nginx": { "version": nginx_ver, "action": nginx_action, "pid": nginx_svc.pid },
         "https": https,
+        "db": db_json,
         "hosts": hosts_state,
         "reused_php_pool": reuse,
     });
     let human = format!(
-        "up: {url}\n  php {php_ver}: {workers} workers on ports {}\n  nginx {nginx_ver} {nginx_action} (pid {})\n  https: {https_line}\n  hosts: {hosts_state}",
+        "up: {url}\n  php {php_ver}: {workers} workers on ports {}\n  nginx {nginx_ver} {nginx_action} (pid {})\n  https: {https_line}\n  db: {db_line}\n  hosts: {hosts_state}",
         ports
             .iter()
             .map(u16::to_string)
@@ -457,6 +486,14 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
             }
         }
     };
+    // The database is shared like nginx: it goes down with the last site.
+    if site_files(&sites).is_empty() {
+        for engine in db::Engine::ALL {
+            if db::stop(&home, &sup, engine)? {
+                stopped.push(engine.name().to_string());
+            }
+        }
+    }
 
     let mut unlinked = false;
     if unlink && let Some(d) = &domain {

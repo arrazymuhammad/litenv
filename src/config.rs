@@ -43,6 +43,9 @@ pub struct DbCfg {
     pub engine: String,
     #[serde(default)]
     pub version: Option<String>,
+    /// Let `litenv db create` write the connection into the project's `.env`. Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub write_env: bool,
 }
 
 fn default_root() -> String {
@@ -114,10 +117,7 @@ pub fn init(force: bool) -> Result<()> {
             version: "8.3".into(),
             workers: None,
         }),
-        db: Some(DbCfg {
-            engine: "mariadb".into(),
-            version: None,
-        }),
+        db: None,
     };
     std::fs::write(&target, toml::to_string_pretty(&project)?)?;
     println!("created {}", target.display());
