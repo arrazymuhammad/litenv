@@ -5,9 +5,13 @@ mod doctor;
 mod dotenv;
 mod hosts;
 mod install;
+mod mcp;
 mod paths;
 mod proc;
 mod registry;
+mod runtime;
+mod runtimes;
+mod services;
 mod stack;
 mod tls;
 mod webconf;
@@ -36,6 +40,9 @@ enum Command {
         /// Machine-readable output
         #[arg(long)]
         json: bool,
+        /// Also apply the safe fixes: install missing tools of this project, clear dead services
+        #[arg(long)]
+        fix: bool,
     },
     /// Trust the LitEnv CA so https://*.test works (once; Windows asks to confirm)
     Trust {
@@ -92,7 +99,7 @@ enum Command {
     },
     /// Pin a tool version for this project in litenv.toml, e.g. `litenv use php 8.3`
     Use {
-        /// php, mariadb or postgres
+        /// php, mariadb, postgres or a runtime such as node or python
         tool: String,
         /// Installed version or series
         version: String,
@@ -122,6 +129,28 @@ enum Command {
     Restart {
         #[arg(long)]
         no_hosts: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Model Context Protocol server over stdio, for AI agents
+    Mcp {
+        /// Instead of serving: register with claude-code, cursor or vscode (config in this folder)
+        #[arg(long)]
+        install: Option<String>,
+        #[arg(long, requires = "install")]
+        dry_run: bool,
+        #[arg(long, requires = "install")]
+        json: bool,
+    },
+    /// Run a command with this project's runtimes on PATH, e.g. `litenv run php -v`
+    Run {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        command: Vec<String>,
+    },
+    /// Print the shell lines that put this project's runtimes on PATH
+    Env {
+        #[arg(long, default_value = "powershell")]
+        shell: String,
         #[arg(long)]
         json: bool,
     },
@@ -160,7 +189,7 @@ fn main() {
     let cli = Cli::parse();
     let json = matches!(
         &cli.command,
-        Command::Doctor { json: true }
+        Command::Doctor { json: true, .. }
             | Command::Status { json: true }
             | Command::Trust { json: true }
             | Command::Untrust { json: true }
@@ -172,6 +201,8 @@ fn main() {
             | Command::Restart { json: true, .. }
             | Command::Ps { json: true }
             | Command::Db { json: true, .. }
+            | Command::Env { json: true, .. }
+            | Command::Mcp { json: true, .. }
     );
     if let Err(e) = run(cli) {
         if json {
@@ -189,7 +220,7 @@ fn main() {
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Init { force } => config::init(force),
-        Command::Doctor { json } => doctor::run(json),
+        Command::Doctor { json, fix } => doctor::run(json, fix),
         Command::Status { json } => config::status(json),
         Command::Trust { json } => tls::trust(json),
         Command::Untrust { json } => tls::untrust(json),
@@ -223,6 +254,16 @@ fn run(cli: Cli) -> Result<()> {
         Command::Down { all, unlink, json } => stack::down(all, unlink, json),
         Command::Restart { no_hosts, json } => stack::restart(!no_hosts, json),
         Command::Ps { json } => stack::ps(json),
+        Command::Mcp {
+            install,
+            dry_run,
+            json,
+        } => match install {
+            Some(client) => mcp::install(&client, dry_run, json),
+            None => mcp::serve(),
+        },
+        Command::Run { command } => runtime::run(&command),
+        Command::Env { shell, json } => runtime::env(&shell, json),
         Command::Db {
             action,
             engine,

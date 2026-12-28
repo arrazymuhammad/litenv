@@ -181,6 +181,18 @@ impl Supervisor {
     }
 }
 
+/// Process `pid` is running the program `exe`.
+pub fn runs(pid: u32, exe: &str) -> bool {
+    alive(pid, exe)
+}
+
+/// For a long-running caller that runs `litenv` as a child: keep its own std handles from being
+/// passed further down.
+pub fn keep_std_handles_private() {
+    #[cfg(windows)]
+    sys::stop_inheriting_std_handles();
+}
+
 fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let end = Instant::now() + limit;
     loop {

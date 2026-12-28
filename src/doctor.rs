@@ -1,4 +1,5 @@
-use crate::paths;
+use crate::proc::Supervisor;
+use crate::{config, install, paths};
 use anyhow::Result;
 use serde::Serialize;
 use std::net::TcpListener;
@@ -23,7 +24,146 @@ const PORTS: &[(u16, &str)] = &[
     (9000, "php-fpm/cgi"),
 ];
 
-pub fn run(json: bool) -> Result<()> {
+/// Tools a project needs: nginx plus everything litenv.toml names that LitEnv installs.
+fn needed(project: &config::Project) -> Vec<(String, Option<String>)> {
+    let mut out = Vec::new();
+    if let Some(php) = &project.php {
+        out.push(("php".to_string(), Some(php.version.clone())));
+        out.push(("nginx".to_string(), None));
+    }
+    if let Some(db) = &project.db
+        && crate::db::Engine::from_name(&db.engine).is_some()
+    {
+        out.push((db.engine.clone(), db.version.clone()));
+    }
+    for (tool, version) in &project.tools {
+        out.push((tool.clone(), Some(version.clone())));
+    }
+    if crate::services::wants_mail(project) {
+        out.push((crate::services::MAILPIT.to_string(), None));
+    }
+    out
+}
+
+fn spec(tool: &str, version: &Option<String>) -> String {
+    match version {
+        Some(v) => format!("{tool} {v}"),
+        None => tool.to_string(),
+    }
+}
+
+fn check_project() -> Option<Check> {
+    let file = config::find_file()?;
+    let name = "project".to_string();
+    Some(match config::load(&file) {
+        Err(e) => Check {
+            name,
+            ok: false,
+            detail: format!("{e:#}"),
+            fix: Some(format!("correct {}", file.display())),
+        },
+        Ok(project) => {
+            let missing: Vec<String> = needed(&project)
+                .iter()
+                .filter(|(t, v)| matches!(install::installed_newest(t, v.as_deref()), Ok(None)))
+                .map(|(t, v)| spec(t, v))
+                .collect();
+            if missing.is_empty() {
+                Check {
+                    name,
+                    ok: true,
+                    detail: format!("{}: every tool it needs is installed", project.name),
+                    fix: None,
+                }
+            } else {
+                Check {
+                    name,
+                    ok: false,
+                    detail: format!("{} needs: {}", project.name, missing.join(", ")),
+                    fix: Some("run `litenv doctor --fix` to install them".into()),
+                }
+            }
+        }
+    })
+}
+
+/// Services that are recorded but no longer running (crashed, or the PC restarted).
+fn dead_services(sup: &Supervisor) -> Vec<String> {
+    sup.list()
+        .into_iter()
+        .flatten()
+        .filter(|(_, up)| !up)
+        .map(|(s, _)| s.name)
+        .collect()
+}
+
+fn check_services(sup: &Supervisor) -> Check {
+    let name = "services".to_string();
+    let dead = dead_services(sup);
+    if dead.is_empty() {
+        Check {
+            name,
+            ok: true,
+            detail: "no stopped services left behind".into(),
+            fix: None,
+        }
+    } else {
+        Check {
+            name,
+            ok: false,
+            detail: format!("not running any more: {}", dead.join(", ")),
+            fix: Some(
+                "see `litenv logs <name>`, then `litenv up`; `litenv doctor --fix` clears them"
+                    .into(),
+            ),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Fix {
+    name: String,
+    ok: bool,
+    detail: String,
+}
+
+/// Only what cannot hurt: install missing tools (verified downloads) and forget dead services. It does
+/// not stop other programs, edit the hosts file or touch certificates.
+fn apply_fixes(sup: &Supervisor) -> Vec<Fix> {
+    let mut done = Vec::new();
+    for name in dead_services(sup) {
+        let r = sup.stop(&name, None, std::time::Duration::ZERO);
+        done.push(Fix {
+            detail: match &r {
+                Ok(_) => "removed the record of a stopped service".into(),
+                Err(e) => format!("{e:#}"),
+            },
+            ok: r.is_ok(),
+            name,
+        });
+    }
+    let project = config::find_file().and_then(|f| config::load(&f).ok());
+    for (tool, version) in project.as_ref().map(needed).unwrap_or_default() {
+        match install::ensure(&tool, version.as_deref()) {
+            Ok((_, false)) => {}
+            Ok((v, true)) => done.push(Fix {
+                name: spec(&tool, &version),
+                ok: true,
+                detail: format!("installed {tool} {v}"),
+            }),
+            Err(e) => done.push(Fix {
+                name: spec(&tool, &version),
+                ok: false,
+                detail: format!("{e:#}"),
+            }),
+        }
+    }
+    done
+}
+
+pub fn run(json: bool, fix: bool) -> Result<()> {
+    let sup = Supervisor::new(paths::home()?);
+    let fixes = if fix { apply_fixes(&sup) } else { Vec::new() };
     let mut checks: Vec<Check> = Vec::new();
 
     for (port, label) in PORTS {
@@ -32,11 +172,24 @@ pub fn run(json: bool) -> Result<()> {
     checks.push(check_hosts());
     checks.push(check_https_ca());
     checks.push(check_home());
+    checks.push(check_services(&sup));
+    checks.extend(check_project());
 
     let all_ok = checks.iter().all(|c| c.ok);
     if json {
-        println!("{}", serde_json::json!({ "ok": all_ok, "checks": checks }));
+        println!(
+            "{}",
+            serde_json::json!({ "ok": all_ok, "checks": checks, "fixes": fixes })
+        );
     } else {
+        for f in &fixes {
+            println!(
+                "[{}] fix {}: {}",
+                if f.ok { "done" } else { "FAIL" },
+                f.name,
+                f.detail
+            );
+        }
         for c in &checks {
             println!(
                 "[{}] {}: {}",
@@ -58,13 +211,26 @@ pub fn run(json: bool) -> Result<()> {
 fn check_port(port: u16, label: &str) -> Check {
     let name = format!("port {port} ({label})");
     // Our own services are expected to hold their ports; that is not a conflict.
-    if let Ok(list) = crate::proc::Supervisor::new(paths::home().unwrap_or_default()).list()
+    if let Ok(list) = Supervisor::new(paths::home().unwrap_or_default()).list()
         && let Some((s, _)) = list.iter().find(|(s, up)| *up && s.port == Some(port))
     {
         return Check {
             name,
             ok: true,
             detail: format!("in use by LitEnv's {} (PID {})", s.name, s.pid),
+            fix: None,
+        };
+    }
+    // nginx listens on 443 too, but its saved state only names port 80.
+    if let Some((pid, _)) = port_holder(port)
+        && let Ok(home) = paths::home()
+        && let Ok(Some(nginx)) = Supervisor::new(home).running("nginx")
+        && crate::proc::runs(pid, &nginx.exe)
+    {
+        return Check {
+            name,
+            ok: true,
+            detail: format!("in use by LitEnv's nginx (PID {pid})"),
             fix: None,
         };
     }

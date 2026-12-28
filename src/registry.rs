@@ -2,6 +2,7 @@
 //! vendor's own index. Nothing here is hardcoded per version; indexes are read at install time.
 //! Every provider must yield a SHA-256, otherwise the tool is not offered (see docs/SOURCES.md).
 
+use crate::runtimes;
 use anyhow::{Context, Result, bail};
 use reqwest::blocking::Client;
 use serde_json::Value;
@@ -48,6 +49,36 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "mailpit",
         about: "Mailpit local mail catcher",
+        hosts: &["github.com"],
+    },
+    Tool {
+        name: "python",
+        about: "Python (python.org build, default: newest stable)",
+        hosts: &["www.python.org"],
+    },
+    Tool {
+        name: "go",
+        about: "Go (default: newest stable)",
+        hosts: &["go.dev"],
+    },
+    Tool {
+        name: "bun",
+        about: "Bun",
+        hosts: &["github.com"],
+    },
+    Tool {
+        name: "deno",
+        about: "Deno",
+        hosts: &["dl.deno.land"],
+    },
+    Tool {
+        name: "java",
+        about: "Java JDK, Eclipse Temurin (default: newest LTS)",
+        hosts: &["github.com"],
+    },
+    Tool {
+        name: "git",
+        about: "Git (MinGit, the portable build)",
         hosts: &["github.com"],
     },
 ];
@@ -103,7 +134,7 @@ pub fn check_url(url: &str, hosts: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn get_text(c: &Client, url: &str) -> Result<String> {
+pub(crate) fn get_text(c: &Client, url: &str) -> Result<String> {
     let resp = c
         .get(url)
         .send()
@@ -123,6 +154,12 @@ pub fn resolve(c: &Client, tool: &str, req: Option<&str>) -> Result<Resolved> {
         "mariadb" => resolve_mariadb(c, req)?,
         "mailpit" => resolve_mailpit(c, req)?,
         "postgres" => resolve_postgres(c, req)?,
+        "python" => runtimes::python(c, req)?,
+        "go" => runtimes::go(c, req)?,
+        "bun" => runtimes::bun(c, req)?,
+        "deno" => runtimes::deno(c, req)?,
+        "java" => runtimes::java(c, req)?,
+        "git" => runtimes::git(c, req)?,
         other => bail!("no provider for '{other}'"),
     };
     if r.sha256.len() != 64 || !r.sha256.chars().all(|c| c.is_ascii_hexdigit()) {

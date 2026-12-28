@@ -121,6 +121,24 @@ pub fn run(tool: &str, version: Option<&str>, dry_run: bool, json: bool) -> Resu
     Ok(())
 }
 
+/// Install `tool` unless a version matching `req` is already there. Prints nothing on stdout, for
+/// callers that report in their own format. Returns the version and whether it was downloaded now.
+pub fn ensure(tool: &str, req: Option<&str>) -> Result<(String, bool)> {
+    if let Some(v) = installed_newest(tool, req)? {
+        return Ok((v, false));
+    }
+    let client = registry::client()?;
+    let r = registry::resolve(&client, tool, req)?;
+    let dest = install_dir(r.tool, &r.version)?;
+    let archive =
+        paths::home()?
+            .join("cache")
+            .join(format!("{}-{}-{}", r.tool, r.version, &r.sha256[..12]));
+    fetch_verified(&client, &r, &archive)?;
+    publish(&r, &archive, &dest)?;
+    Ok((r.version, true))
+}
+
 /// Installed versions of a tool (folder names under `bin/<tool>`), ignoring half-finished `.tmp-*` installs.
 fn installed_versions(root: &Path, tool: &str) -> Vec<String> {
     let mut v: Vec<String> = fs::read_dir(root.join(tool))

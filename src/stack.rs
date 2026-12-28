@@ -4,7 +4,7 @@
 //! Services: one shared `nginx`, and per project a pool of `php-<domain>-<n>` php-cgi processes.
 
 use crate::proc::{self, Supervisor, Svc};
-use crate::{config, db, hosts, install, paths, tls, webconf};
+use crate::{config, db, hosts, install, paths, services, tls, webconf};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -100,9 +100,9 @@ fn nginx_signal(exe: &Path, home: &Path, signal: &str) -> Result<()> {
 /// True once nginx on 127.0.0.1:80 answers for `domain` from the config we just wrote. `nginx -s reload`
 /// returns before the new workers take over, and until then a request for a new domain is served by the
 /// old config's default site (seen in testing: beta.test answered by alpha's PHP).
-fn wait_site_live(domain: &str, limit: Duration) -> bool {
+fn wait_site_live(domain: &str, stamp: &str, limit: Duration) -> bool {
     use std::io::Write;
-    let want = format!("litenv-site {domain}");
+    let want = format!("litenv-site {domain} {stamp}");
     let end = std::time::Instant::now() + limit;
     loop {
         let addr = std::net::SocketAddr::from(([127, 0, 0, 1], HTTP_PORT));
@@ -214,6 +214,7 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
     if let Err(e) = webconf::ensure_ca_bundle(&home) {
         eprintln!("warning: no CA bundle ({e:#}); HTTPS calls made by PHP will fail");
     }
+    let processes = services::parse(&project.processes)?;
     // The database goes first: if it cannot start, nothing of this site has been started yet.
     let database = match &project.db {
         Some(d) => db::Engine::from_name(&d.engine)
@@ -242,13 +243,23 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
         }
         (None, None) => (Value::Null, "none".to_string()),
     };
+    let mail = if services::wants_mail(&project) {
+        Some(services::start_mail(&home, &sup)?)
+    } else {
+        None
+    };
     // Before php.ini: it lists the CA, which this creates on first use.
     let leaf = https_leaf(&home, &sup, &domain);
-    let ini = webconf::write_php_ini(&home, &php_dir, &php_ver)?;
+    let ini = webconf::write_php_ini(&home, &php_dir, &php_ver, Some(&project))?;
 
     // Reuse the pool only if every worker is running and the count is right; otherwise rebuild it.
     let existing = project_workers(&sup, &domain)?;
-    let reuse = existing.len() == workers && existing.iter().all(|(_, up)| *up);
+    // A pool of another PHP version must not survive `litenv use php`.
+    let reuse = !ini.changed
+        && existing.len() == workers
+        && existing
+            .iter()
+            .all(|(s, up)| *up && Path::new(&s.exe) == php_cgi);
     let ports: Vec<u16> = if reuse {
         let p: Vec<u16> = existing.iter().filter_map(|(s, _)| s.port).collect();
         if p.len() != workers {
@@ -293,7 +304,7 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
                 "-b".to_string(),
                 format!("127.0.0.1:{port}"),
                 "-c".to_string(),
-                ini.to_string_lossy().into_owned(),
+                ini.path.to_string_lossy().into_owned(),
             ]
         };
         for (i, port) in ports.iter().enumerate() {
@@ -353,7 +364,7 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
         }
     };
 
-    if !wait_site_live(&domain, Duration::from_secs(8)) {
+    if !wait_site_live(&domain, &webconf::stamp(&ports), Duration::from_secs(8)) {
         let log = tail_lines(&home.join("logs").join("nginx-error.log"), 10);
         bail!("nginx is running but does not serve {domain} yet. nginx-error.log:\n{log}");
     }
@@ -370,6 +381,7 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
         }
     };
 
+    let running = services::start_processes(&sup, &dir, &domain, &processes)?;
     let trusted = leaf.is_ok()
         && tls::load_ca(&home)
             .and_then(|ca| ca.map_or(Ok(false), |ca| tls::is_trusted(&ca)))
@@ -399,6 +411,15 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
         "nginx": { "version": nginx_ver, "action": nginx_action, "pid": nginx_svc.pid },
         "https": https,
         "db": db_json,
+        "mail": mail.as_ref().map(|(svc, _)| json!({
+            "smtp": format!("127.0.0.1:{}", services::SMTP_PORT),
+            "ui": format!("http://127.0.0.1:{}", services::MAIL_UI_PORT),
+            "pid": svc.pid,
+        })),
+        "processes": running.iter().map(|p| json!({
+            "name": p.svc.name, "pid": p.svc.pid, "command": p.command, "running": p.running,
+            "log": p.log_tail,
+        })).collect::<Vec<_>>(),
         "hosts": hosts_state,
         "reused_php_pool": reuse,
     });
@@ -411,6 +432,27 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
             .join(", "),
         nginx_svc.pid
     );
+    let mut human = human;
+    if mail.is_some() {
+        human.push_str(&format!(
+            "\n  mail: smtp 127.0.0.1:{}, inbox http://127.0.0.1:{}",
+            services::SMTP_PORT,
+            services::MAIL_UI_PORT
+        ));
+    }
+    for p in &running {
+        if p.running {
+            human.push_str(&format!(
+                "\n  {}: {} (pid {})",
+                p.svc.name, p.command, p.svc.pid
+            ));
+        } else {
+            human.push_str(&format!(
+                "\n  {}: exited at once; `litenv logs {}`\n{}",
+                p.svc.name, p.svc.name, p.log_tail
+            ));
+        }
+    }
     Ok((value, human))
 }
 
@@ -449,6 +491,7 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
     let mut domain = None;
 
     if all {
+        stopped.extend(services::stop_processes(&sup, None)?);
         for (s, _) in sup.list()? {
             if s.name.starts_with("php-") && sup.stop(&s.name, None, grace)? {
                 stopped.push(s.name);
@@ -459,6 +502,7 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
         }
     } else {
         let project = config::load_current()?;
+        stopped.extend(services::stop_processes(&sup, Some(&project.domain))?);
         for (s, _) in project_workers(&sup, &project.domain)? {
             if sup.stop(&s.name, None, grace)? {
                 stopped.push(s.name);
@@ -488,6 +532,9 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
     };
     // The database is shared like nginx: it goes down with the last site.
     if site_files(&sites).is_empty() {
+        if sup.stop(services::MAILPIT, None, grace)? {
+            stopped.push(services::MAILPIT.to_string());
+        }
         for engine in db::Engine::ALL {
             if db::stop(&home, &sup, engine)? {
                 stopped.push(engine.name().to_string());

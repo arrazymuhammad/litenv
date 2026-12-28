@@ -182,6 +182,15 @@ http {
 }
 "#;
 
+/// Names a pool in the ping answer, so `up` can tell the new config from the one still being replaced.
+pub fn stamp(ports: &[u16]) -> String {
+    ports
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 pub struct Site<'a> {
     pub domain: &'a str,
     pub docroot: &'a Path,
@@ -227,6 +236,7 @@ impl Site<'_> {
         };
         Ok(VHOST
             .replace("@TLS@", &tls)
+            .replace("@STAMP@", &stamp(self.php_ports))
             .replace("@DOMAIN@", self.domain)
             .replace("@UPSTREAM@", &upstream)
             .replace("@SERVERS@", &servers)
@@ -250,7 +260,7 @@ server {
     # `litenv up` polls this to know the new config is live (nginx -s reload returns before that).
     location = /__litenv/ping {
         default_type text/plain;
-        return 200 "litenv-site @DOMAIN@";
+        return 200 "litenv-site @DOMAIN@ @STAMP@";
     }
 
     location / {
@@ -314,18 +324,93 @@ pub fn write_nginx(home: &Path, nginx_dir: &Path, site: &Site) -> Result<(PathBu
     Ok((conf, vhost))
 }
 
-pub fn write_php_ini(home: &Path, php_dir: &Path, version: &str) -> Result<PathBuf> {
+/// The `php.ini` lines for `[php] extensions` and `[php] ini`, appended so they win over the defaults.
+/// Extensions must be DLLs this PHP ships; nothing here can point outside its `ext` folder.
+pub fn project_ini(php_dir: &Path, cfg: &crate::config::PhpCfg) -> Result<String> {
+    let mut s = String::new();
+    let enabled = available_extensions(php_dir);
+    for name in &cfg.extensions {
+        let plain = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        if !plain
+            || !php_dir
+                .join("ext")
+                .join(format!("php_{name}.dll"))
+                .is_file()
+        {
+            bail!(
+                "[php] extensions: this PHP does not ship '{name}' (no ext/php_{name}.dll). See {}",
+                php_dir.join("ext").display()
+            );
+        }
+        if enabled.contains(&name.as_str()) {
+            continue;
+        }
+        let key = if name == "opcache" {
+            "zend_extension"
+        } else {
+            "extension"
+        };
+        s.push_str(&format!("{key}={name}\n"));
+    }
+    for (key, value) in &cfg.ini {
+        let key_ok = !key.is_empty()
+            && key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+        if !key_ok || ["extension", "extension_dir", "zend_extension"].contains(&key.as_str()) {
+            bail!("[php] ini: '{key}' cannot be set here (extensions go in `extensions`)");
+        }
+        let value = match value {
+            toml::Value::String(v) => v.clone(),
+            toml::Value::Integer(v) => v.to_string(),
+            toml::Value::Float(v) => v.to_string(),
+            toml::Value::Boolean(v) => if *v { "On" } else { "Off" }.to_string(),
+            _ => bail!("[php] ini: '{key}' needs a text, number or true/false value"),
+        };
+        if value.chars().any(|c| c == ';' || c.is_control()) {
+            bail!("[php] ini: the value of '{key}' may not contain ';' or line breaks");
+        }
+        s.push_str(&format!("{key} = {value}\n"));
+    }
+    Ok(s)
+}
+
+pub struct PhpIni {
+    pub path: PathBuf,
+    /// The content differs from what was there, so running php-cgi workers are out of date.
+    pub changed: bool,
+}
+
+/// Writes `conf/php/<version>/php.ini`, or `.../<domain>/php.ini` for a project with its own settings.
+pub fn write_php_ini(
+    home: &Path,
+    php_dir: &Path,
+    version: &str,
+    project: Option<&crate::config::Project>,
+) -> Result<PhpIni> {
     // With a LitEnv CA present, PHP also has to trust https://*.test.
     let ca = match crate::tls::php_ca_bundle(home)? {
         Some(p) => Some(p),
         None => Some(ca_bundle_path(home)).filter(|p| p.is_file()),
     };
-    let ini = php_ini(php_dir, &available_extensions(php_dir), ca.as_deref())?;
-    let dir = home.join("conf").join("php").join(version);
+    let mut ini = php_ini(php_dir, &available_extensions(php_dir), ca.as_deref())?;
+    let mut dir = home.join("conf").join("php").join(version);
+    if let Some(p) = project {
+        crate::config::check_domain(&p.domain)?;
+        dir.push(&p.domain);
+        if let Some(cfg) = &p.php {
+            ini.push_str("\n; from litenv.toml\n");
+            ini.push_str(&project_ini(php_dir, cfg)?);
+        }
+    }
     fs::create_dir_all(&dir)?;
     let path = dir.join("php.ini");
+    let changed = fs::read_to_string(&path).map_or(true, |old| old != ini);
     fs::write(&path, ini)?;
-    Ok(path)
+    Ok(PhpIni { path, changed })
 }
 
 /// `nginx -t` on the generated config. Returns nginx's own message on failure.
@@ -414,6 +499,39 @@ mod tests {
     }
 
     #[test]
+    fn project_settings_are_checked_and_appended() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("ext")).unwrap();
+        for f in ["php_curl.dll", "php_ldap.dll", "php_opcache.dll"] {
+            fs::write(d.path().join("ext").join(f), "").unwrap();
+        }
+        let cfg = |toml: &str| toml::from_str::<crate::config::PhpCfg>(toml).unwrap();
+        let out = project_ini(
+            d.path(),
+            &cfg("version='8'\nextensions=['curl','ldap','opcache']\nini={memory_limit='1G',display_errors=false}"),
+        )
+        .unwrap();
+        // curl is on already, so it is not listed twice
+        assert_eq!(
+            out,
+            "extension=ldap\nzend_extension=opcache\ndisplay_errors = Off\nmemory_limit = 1G\n"
+        );
+        for bad in [
+            "extensions=['redis']",
+            "extensions=['../x']",
+            "ini={extension='x'}",
+            "ini={a='1;b'}",
+            "ini={a=\"1\\nextension=x\"}",
+            "ini={\"a b\"=1}",
+        ] {
+            assert!(
+                project_ini(d.path(), &cfg(&format!("version='8'\n{bad}"))).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
     fn only_shipped_extensions_are_enabled() {
         let d = tempfile::tempdir().unwrap();
         fs::create_dir_all(d.path().join("ext")).unwrap();
@@ -433,6 +551,7 @@ mod tests {
         .vhost()
         .unwrap();
         assert!(v.contains("server_name app.test;"));
+        assert!(v.contains(r#"return 200 "litenv-site app.test 9000,9001";"#));
         assert!(v.contains(r#"root "D:/www/app/public";"#));
         assert!(v.contains("listen 127.0.0.1:80;"));
         assert!(v.contains(
@@ -596,7 +715,9 @@ mod tests {
             "<?php $c = curl_init('https://app.test:8443/'); curl_setopt_array($c, [CURLOPT_RESOLVE => ['app.test:8443:127.0.0.1'], CURLOPT_RETURNTRANSFER => true]); $r = curl_exec($c); echo $r === false ? curl_error($c) : $r;",
         )
         .unwrap();
-        let ini = write_php_ini(home.path(), &php_dir, "8.3.38").unwrap();
+        let ini = write_php_ini(home.path(), &php_dir, "8.3.38", None)
+            .unwrap()
+            .path;
         let root = docroot(proj.path(), "public").unwrap();
         let st = Site {
             domain: "app.test",

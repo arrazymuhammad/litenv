@@ -1,0 +1,242 @@
+//! what runs next to the web server. `[processes]` are a project's own long-running
+//! commands (queue worker, scheduler, dev server); Mailpit is one shared mail catcher.
+//!
+//! Nothing restarts a process that exits: `litenv ps` shows it, `litenv up` starts it again.
+
+use crate::proc::{self, Supervisor, Svc};
+use crate::{config, install, runtime, stack};
+use anyhow::{Context, Result, bail};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+pub const MAILPIT: &str = "mailpit";
+pub const SMTP_PORT: u16 = 1025;
+pub const MAIL_UI_PORT: u16 = 8025;
+
+fn prefix(domain: &str) -> String {
+    format!("proc-{domain}-")
+}
+
+/// `"php artisan queue:work"` or `["php", "artisan", "queue:work"]`. No shell is involved, so a string
+/// is only split on spaces; use the list form for an argument that contains one.
+fn argv(name: &str, value: &toml::Value) -> Result<Vec<String>> {
+    let parts: Vec<String> = match value {
+        toml::Value::String(s) => s.split_whitespace().map(String::from).collect(),
+        toml::Value::Array(a) => a
+            .iter()
+            .map(|v| v.as_str().map(String::from))
+            .collect::<Option<_>>()
+            .with_context(|| format!("[processes] {name}: the list may only hold text"))?,
+        _ => bail!("[processes] {name}: give a command as text or as a list"),
+    };
+    if parts.is_empty() {
+        bail!("[processes] {name}: the command is empty");
+    }
+    Ok(parts)
+}
+
+/// Checked before anything is started, so a typo does not leave a half-started project.
+pub fn parse(processes: &BTreeMap<String, toml::Value>) -> Result<Vec<(String, Vec<String>)>> {
+    processes
+        .iter()
+        .map(|(name, value)| {
+            let ok = !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            if !ok {
+                bail!("[processes]: '{name}' may only use letters, digits, '-' and '_'");
+            }
+            Ok((name.clone(), argv(name, value)?))
+        })
+        .collect()
+}
+
+/// A `.cmd` launcher (npm, pnpm) runs inside `cmd.exe`, and that is the process to keep track of.
+/// cmd re-reads its command line, so arguments it could reinterpret are refused.
+fn launch(program: &Path, args: &[String]) -> Result<(PathBuf, Vec<String>)> {
+    let is_batch = program
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    if !is_batch {
+        return Ok((program.to_path_buf(), args.to_vec()));
+    }
+    if let Some(bad) = args.iter().find(|a| {
+        a.is_empty() || a.contains(|c: char| c.is_whitespace() || "&|<>^%\"()".contains(c))
+    }) {
+        bail!(
+            "argument '{bad}' cannot be passed to {} safely",
+            program.display()
+        );
+    }
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let mut all = vec![
+        "/d".to_string(),
+        "/c".to_string(),
+        program.display().to_string(),
+    ];
+    all.extend_from_slice(args);
+    Ok((PathBuf::from(root).join("System32").join("cmd.exe"), all))
+}
+
+/// Ends the process and everything it started (a dev server leaves children behind otherwise).
+fn kill_tree(pid: u32) -> Command {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let mut c = Command::new(PathBuf::from(root).join("System32").join("taskkill.exe"));
+    c.args(["/T", "/F", "/PID", &pid.to_string()]);
+    c
+}
+
+/// Stops the processes of one project, or of every project with `None`. Returns their names.
+pub fn stop_processes(sup: &Supervisor, domain: Option<&str>) -> Result<Vec<String>> {
+    let want = domain.map_or("proc-".to_string(), prefix);
+    let mut stopped = Vec::new();
+    for (s, _) in sup.list()? {
+        if !s.name.starts_with(&want) {
+            continue;
+        }
+        let tree = sup.running(&s.name)?.map(|r| kill_tree(r.pid));
+        if sup.stop(&s.name, tree, Duration::from_secs(3))? {
+            stopped.push(s.name);
+        }
+    }
+    Ok(stopped)
+}
+
+pub struct Process {
+    pub svc: Svc,
+    pub command: String,
+    /// Still alive shortly after starting.
+    pub running: bool,
+    pub log_tail: String,
+}
+
+/// (Re)starts every process of the project, so it runs the current code and settings.
+pub fn start_processes(
+    sup: &Supervisor,
+    dir: &Path,
+    domain: &str,
+    processes: &[(String, Vec<String>)],
+) -> Result<Vec<Process>> {
+    stop_processes(sup, Some(domain))?;
+    if processes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rt = runtime::resolve()?;
+    let path = runtime::joined_path(&rt.path)?;
+    let path_text = path.to_string_lossy().into_owned();
+    let mut envs: Vec<(&str, &str)> = vec![("PATH", &path_text)];
+    envs.extend(rt.env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+
+    let mut started = Vec::new();
+    for (name, command) in processes {
+        let (first, rest) = command.split_first().context("empty command")?;
+        let program = runtime::find_program(first, &path)
+            .with_context(|| format!("[processes] {name}: '{first}' not found"))?;
+        let (exe, args) = launch(&program, rest)?;
+        let service = format!("{}{name}", prefix(domain));
+        let svc = sup.start_with_env(&service, &exe, &args, dir, None, &envs)?;
+        started.push((svc, command.join(" ")));
+    }
+    // Long enough to catch a command that fails at once.
+    std::thread::sleep(Duration::from_millis(700));
+    started
+        .into_iter()
+        .map(|(svc, command)| {
+            let running = sup.running(&svc.name)?.is_some();
+            let log_tail = if running {
+                String::new()
+            } else {
+                stack::tail_lines(&sup.log_path(&svc.name), 5)
+            };
+            Ok(Process {
+                svc,
+                command,
+                running,
+                log_tail,
+            })
+        })
+        .collect()
+}
+
+// ---------- Mailpit ----------
+
+pub fn wants_mail(project: &config::Project) -> bool {
+    project.services.as_ref().is_some_and(|s| s.mailpit)
+}
+
+/// Start Mailpit unless it is already up. Returns it and whether this call started it.
+pub fn start_mail(home: &Path, sup: &Supervisor) -> Result<(Svc, bool)> {
+    if let Some(svc) = sup.running(MAILPIT)? {
+        return Ok((svc, false));
+    }
+    let Some(version) = install::installed_newest(MAILPIT, None)? else {
+        bail!("mailpit is not installed. Fix: litenv install mailpit");
+    };
+    for port in [SMTP_PORT, MAIL_UI_PORT] {
+        if stack::port_busy(port) {
+            bail!("port {port} (mailpit) is already in use; stop what holds it and try again");
+        }
+    }
+    let exe = install::install_dir(MAILPIT, &version)?.join("mailpit.exe");
+    let data = home.join("data").join("mailpit");
+    fs::create_dir_all(&data)?;
+    // Without the two addresses Mailpit listens on every interface.
+    let args = vec![
+        "--smtp".to_string(),
+        format!("127.0.0.1:{SMTP_PORT}"),
+        "--listen".to_string(),
+        format!("127.0.0.1:{MAIL_UI_PORT}"),
+        "--database".to_string(),
+        data.join("mailpit.db").display().to_string(),
+        "--disable-version-check".to_string(),
+    ];
+    let svc = sup.start(MAILPIT, &exe, &args, &data, Some(MAIL_UI_PORT))?;
+    if !proc::wait_port(SMTP_PORT, Duration::from_secs(10)) {
+        let log = stack::tail_lines(&sup.log_path(MAILPIT), 10);
+        let _ = sup.stop(MAILPIT, None, Duration::ZERO);
+        bail!("mailpit did not start. Log:\n{log}");
+    }
+    Ok((svc, true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(toml: &str) -> BTreeMap<String, toml::Value> {
+        toml::from_str(toml).unwrap()
+    }
+
+    #[test]
+    fn commands_come_as_text_or_as_a_list() {
+        let got = parse(&table(
+            "queue = 'php artisan queue:work'\nweb = ['node', 'my server.js']",
+        ))
+        .unwrap();
+        assert_eq!(got[0].1, ["php", "artisan", "queue:work"]);
+        assert_eq!(got[1].1, ["node", "my server.js"]);
+        for bad in ["a = ''", "a = []", "a = 1", "a = [1]", "'a b' = 'php'"] {
+            assert!(parse(&table(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn batch_launchers_go_through_cmd_without_surprises() {
+        let (exe, args) = launch(Path::new("C:/n/npm.cmd"), &["run".into(), "dev".into()]).unwrap();
+        assert!(exe.ends_with("System32/cmd.exe"));
+        assert_eq!(args, ["/d", "/c", "C:/n/npm.cmd", "run", "dev"]);
+        for bad in ["a&calc", "a b", "%PATH%", "x|y", ""] {
+            assert!(
+                launch(Path::new("npm.cmd"), &[bad.into()]).is_err(),
+                "{bad}"
+            );
+        }
+        let (exe, args) = launch(Path::new("php.exe"), &["a b".into()]).unwrap();
+        assert_eq!((exe, args), (PathBuf::from("php.exe"), vec!["a b".into()]));
+    }
+}

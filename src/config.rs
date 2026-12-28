@@ -17,6 +17,14 @@ pub struct Project {
     pub php: Option<PhpCfg>,
     #[serde(default)]
     pub db: Option<DbCfg>,
+    /// Other runtimes this project pins, e.g. `node = "22"`
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tools: std::collections::BTreeMap<String, String>,
+    /// Long-running commands `up` keeps next to the site, e.g. `queue = "php artisan queue:work"`
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub processes: std::collections::BTreeMap<String, toml::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub services: Option<ServicesCfg>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -25,6 +33,12 @@ pub struct PhpCfg {
     /// php-cgi processes for this project (each serves one request at a time). Default 4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workers: Option<u16>,
+    /// Extensions to enable on top of the usual set, e.g. `["opcache", "ldap"]`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extensions: Vec<String>,
+    /// `php.ini` values for this project, e.g. `ini = { memory_limit = "1G" }`
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub ini: std::collections::BTreeMap<String, toml::Value>,
 }
 
 impl PhpCfg {
@@ -46,6 +60,14 @@ pub struct DbCfg {
     /// Let `litenv db create` write the connection into the project's `.env`. Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub write_env: bool,
+}
+
+/// Shared helpers a project can ask for.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ServicesCfg {
+    /// Catch outgoing mail: SMTP on 127.0.0.1:1025, web UI on http://127.0.0.1:8025
+    #[serde(default)]
+    pub mailpit: bool,
 }
 
 fn default_root() -> String {
@@ -116,8 +138,13 @@ pub fn init(force: bool) -> Result<()> {
         php: Some(PhpCfg {
             version: "8.3".into(),
             workers: None,
+            extensions: Vec::new(),
+            ini: Default::default(),
         }),
         db: None,
+        tools: Default::default(),
+        processes: Default::default(),
+        services: None,
     };
     std::fs::write(&target, toml::to_string_pretty(&project)?)?;
     println!("created {}", target.display());
@@ -125,14 +152,14 @@ pub fn init(force: bool) -> Result<()> {
 }
 
 /// Pins `tool` to `version` in litenv.toml text, keeping comments, order and unknown keys.
-/// php -> `[php] version`; mariadb/postgres -> `[db] engine` + `version`.
+/// php -> `[php] version`; mariadb/postgres -> `[db] engine` + `version`; node -> `[tools] node`.
 pub fn set_tool_version(text: &str, tool: &str, version: &str) -> Result<String> {
     use toml_edit::{DocumentMut, Item, Table, value};
     if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
         bail!("version '{version}' must be digits and dots, like 8.3 or 12.3.4");
     }
     let mut doc: DocumentMut = text.parse().context("parsing litenv.toml")?;
-    let mut table = |name: &str| -> Result<()> {
+    let mut table = |name: &str, key: &str| -> Result<()> {
         let item = doc
             .entry(name)
             .or_insert(Item::Table(Table::new()))
@@ -141,14 +168,19 @@ pub fn set_tool_version(text: &str, tool: &str, version: &str) -> Result<String>
         if name == "db" {
             item["engine"] = value(tool);
         }
-        item["version"] = value(version);
+        item[key] = value(version);
         Ok(())
     };
     match tool {
-        "php" => table("php")?,
-        "mariadb" | "postgres" => table("db")?,
+        "php" => table("php", "version")?,
+        "mariadb" | "postgres" => table("db", "version")?,
+        "node" | "composer" | "python" | "go" | "bun" | "deno" | "java" | "git" => {
+            table("tools", tool)?
+        }
         other => {
-            bail!("litenv.toml can pin php, mariadb and postgres; '{other}' has no setting yet")
+            bail!(
+                "litenv.toml can pin php, mariadb, postgres and the runtimes; '{other}' has no setting yet"
+            )
         }
     }
     Ok(doc.to_string())
@@ -295,10 +327,18 @@ mod tests {
     }
 
     #[test]
+    fn use_pins_runtimes_under_tools() {
+        let out = set_tool_version(SAMPLE, "node", "22").unwrap();
+        let p: Project = toml::from_str(&out).unwrap();
+        assert_eq!(p.tools.get("node").map(String::as_str), Some("22"));
+        assert_eq!(p.php.unwrap().version, "8.2");
+    }
+
+    #[test]
     fn use_rejects_bad_input() {
         assert!(set_tool_version(SAMPLE, "php", "8.3\"\nevil = 1").is_err());
         assert!(set_tool_version(SAMPLE, "php", "").is_err());
-        assert!(set_tool_version(SAMPLE, "node", "22").is_err());
+        assert!(set_tool_version(SAMPLE, "mailpit", "1").is_err());
         assert!(set_tool_version("php = 3\n", "php", "8.3").is_err());
     }
 }
