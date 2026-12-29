@@ -5,6 +5,10 @@ It is designed to be driven by both humans and AI agents.
 
 ## Conventions
 
+- `[app] command = "go run ."` (optional `port`) makes the site a program of its own: `up` starts it with `PORT` set (`{port}` in the command is replaced), proxies the domain to it and uses no PHP. The `up` JSON then has `app` (`name`, `pid`, `port`, `command`, `listening`) and `php: null`. `listening: false` means it has not opened the port within 60 s; read `litenv logs app-<domain>`.
+
+- `litenv.toml` may name the web server at the top: `server = "apache"` (for `.htaccess`) or `"nginx"`.
+
 - Every command is non-interactive. Nothing ever waits on a prompt.
 - Commands that report state accept `--json` and print exactly one JSON object on stdout.
   On failure with `--json`: `{"ok": false, "error": "...", "code": "..."}` and exit code 1. Codes: `not_installed`, `port_in_use`, `no_project`, `needs_confirmation`, `not_found`, `failed`. `litenv schema [command]` prints the JSON Schema of each output; update `src/schema.json` when an output changes.
@@ -19,21 +23,21 @@ It is designed to be driven by both humans and AI agents.
 
 | Command | Purpose |
 |---|---|
-| `litenv init [--force]` | write `litenv.toml` for the current folder: domain from the folder name, `root` where `index.php` is, newest installed PHP |
+| `litenv init [php8.3] [--server apache] [--app "cmd"] [--force]` | write `litenv.toml` for the current folder: domain from the folder name, `root` where `index.php` is, the PHP given or else the newest installed. With a version or `--server` on an existing file only those settings change |
 | `litenv doctor [--json]` | ports 80 and 443, the port of the project's database, hosts-file permission, HTTPS CA trust, home dir |
 | `litenv status [--json]` | home, installed tools (`[{"tool","version"}]`), current project (`project_error` says why a `litenv.toml` cannot be read) |
-| `litenv install --list [--json]` | tools LitEnv can install (php, nginx, node, composer, mariadb, mysql, postgres, mailpit, redis, cloudflared, phpmyadmin, python, go, bun, deno, java, git) |
+| `litenv install --list [--json]` | tools LitEnv can install (php, nginx, apache, node, composer, mariadb, mysql, postgres, mailpit, redis, cloudflared, phpmyadmin, python, go, bun, deno, java, git) |
 | `litenv install <tool> [version] [--dry-run] [--json]` | download from the vendor's official index, verify SHA-256, install to `bin\<tool>\<version>`. Version is a series (`8.3`, `22`, `12.3`) or exact; default is the newest stable/LTS (for php: the version in `litenv.toml`). `--dry-run` prints source and checksum only |
 | `litenv uninstall <tool> <version> [--dry-run] [--json]` | remove an installed version (`8.3` or exact; must match exactly one). The download cache is kept |
-| `litenv up [--no-hosts] [--json]` | start this project: php-cgi pool + shared nginx, link the domain. Also serves HTTPS on 127.0.0.1:443 for `.test` domains; `url` is `https://` only when the CA is trusted. With `[db] engine = "mariadb"`, `"mysql"` or `"postgres"` it also starts that shared server (127.0.0.1:3306 `root` for MariaDB and MySQL, which therefore exclude each other, or :5432 `postgres`; no password); the JSON has `db` (`null` without `[db]`). Prints `{"ok":true,"url","php":{"workers":[...]},"nginx":{...},"https":{"enabled","trusted","fix"?,"reason"?},"hosts"}`. Missing tools fail with `Fix: litenv install ...`. `--no-hosts` avoids the UAC prompt |
+| `litenv up [--no-hosts] [--json]` | start this project: php-cgi pool + shared web server (nginx, or Apache with `server = "apache"`; JSON `server`: `name`, `version`, `action`, `pid`), link the domain. One server runs per home: without a `server` line a project uses the running one. Also serves HTTPS on 127.0.0.1:443 for `.test` domains; `url` is `https://` only when the CA is trusted. With `[db] engine = "mariadb"`, `"mysql"` or `"postgres"` it also starts that shared server (127.0.0.1:3306 `root` for MariaDB and MySQL, which therefore exclude each other, or :5432 `postgres`; no password); the JSON has `db` (`null` without `[db]`). Prints `{"ok":true,"url","php":{"workers":[...]},"nginx":{...},"https":{"enabled","trusted","fix"?,"reason"?},"hosts"}`. Missing tools are downloaded first (can take minutes; progress on stderr; `installed` lists them). `--no-hosts` avoids the UAC prompt |
 | `litenv park [folder] [--dry-run] [--no-hosts] [--json]` | every subfolder with `index.php` (or `public\index.php`) or a `litenv.toml` becomes a site. Writes a `litenv.toml` (2 PHP workers) where there is none, starts each, and asks UAC once for all domains. Run it again after adding a folder. `ok` is false and the exit code 1 if any site `failed`; the others stay up |
 | `litenv new laravel\|wordpress <name> [--no-hosts] [--json]` | wordpress: pinned release, a new database (refused if it exists), `wp-config.php`; finish the install in the browser. laravel: `composer create-project` into `./<name>`, write its `litenv.toml`, bring it up. Takes minutes; needs php, composer and nginx installed. Composer's output goes to stderr |
 | `litenv install phpmyadmin [--no-hosts] [--json]` | also configures phpMyAdmin (no password, MariaDB or MySQL) and brings it up on `phpmyadmin.test`; run it again to start it, `down --all` stops it |
 | `litenv tray [--stop] [--json]` | icon next to the clock for a person; agents do not need it |
 | `litenv share [--stop] [--json]` | public https address for this (running) site; JSON `public_url`, `warnings`. It publishes the site to the internet: ask the user first. Not offered over MCP. `down` ends it |
-| `litenv down [--all] [--unlink] [--json]` | stop this project (nginx and the databases stop with the last one); `--all` stops everything |
+| `litenv down [--all] [--unlink] [--json]` | stop this project (the web server and the databases stop with the last one); `--all` stops everything |
 | `litenv restart [--no-hosts] [--json]`, `litenv ps [--json]` | restart; list services with `running` true/false |
-| `litenv logs [name] [-n 50] [-f]` | plain-text log tail (default `nginx-error`; an unknown name lists the available ones) |
+| `litenv logs [name] [-n 50] [-f]` | plain-text log tail (default `nginx-error`, or `apache-error` when Apache runs; an unknown name lists the available ones) |
 | `litenv use <tool> <version> [--json]` | pin php, mariadb, mysql, postgres or a runtime (node, python, go, ...) for this project in `litenv.toml` (the version must be installed; comments in the file are kept) |
 | `litenv trust [--json]`, `litenv untrust [--json]` | add or remove the LitEnv CA in `CurrentUser\Root` (no admin; Windows shows one confirm dialog, so a human must be at the keyboard). `trust` creates the CA if needed. The CA only covers `.test` |
 | `litenv db create [name]`, `db list`, `db drop <name> --yes`, `db backup [name] [-o file]`, `db restore <file> [name] [--yes]` | all accept `--engine mariadb\|mysql\|postgres` (default `[db] engine`) and `--json`; the server is started if needed. Default name: the project's. Backups are plain SQL under `backups/<engine>/`. Restore only files you trust. With `[db] write_env = true`, `create` writes `DB_*` into an existing `.env`, for the project's own database only (not for `db create <other>`) |
@@ -44,6 +48,7 @@ It is designed to be driven by both humans and AI agents.
 | `litenv doctor [--json] [--fix]` |  also checks the project's tools and dead services; `--fix` installs the tools and clears dead records |
 | `litenv import laragon [--root C:\laragon] [--apply] [--databases] [--json]` | plan (or write) a `litenv.toml` per Laragon project; `--databases` dumps the running MySQL. Laragon's files are only read |
 | `litenv autostart enable\|disable\|status`, `litenv purge [--yes] [--data]` | start this project at Windows login; remove services, hosts entries, CA and files (plan only without `--yes`; databases kept without `--data`) |
+| `litenv self-update [--check] [--json]` (alias `upgrade`) | replace LitEnv with the newest GitHub release, SHA-256 checked; `--check` only reports. JSON: `current`, `latest`, `update_available`, `updated`, `path`. It changes the program on this PC: ask the user first. Not offered over MCP |
 | `litenv link [--dry-run]` | add `127.0.0.1 <domain> # litenv` to the hosts file (needs Administrator) |
 | `litenv unlink [--dry-run]` | remove that line |
 

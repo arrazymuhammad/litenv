@@ -4,24 +4,48 @@ A small local development environment for Windows: PHP sites on `.test` domains 
 PostgreSQL, Node, Python and more, from one command-line program. An alternative to Laragon that is
 driven by a terminal, a page in your browser, or an AI agent.
 
-**Status:** not released yet. You build it from source.
+**Status:** 0.1.0, the first release.
+
+## Install
+
+You need Windows 10 or 11. In PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/arrazymuhammad/litenv/main/scripts/get.ps1 | iex
+```
+
+It downloads the newest release, checks its SHA-256 and installs it. To do that by hand, download the zip
+from [Releases](https://github.com/arrazymuhammad/litenv/releases), unpack it, and in that folder run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+It copies `litenv.exe` into your user folder and adds it to your PATH, without administrator rights.
+Open a new terminal afterwards. The exe is not code-signed, so Windows may warn about it; the SHA-256 of
+the zip is published next to it.
+
+To build from source instead, you need [Rust](https://rustup.rs) with the MSVC Build Tools (C++
+workload): `cargo build --release` gives `target\release\litenv.exe`.
+
+## Update
+
+```powershell
+litenv self-update --check    # is there a newer release?
+litenv self-update            # download it, check its SHA-256, replace litenv.exe
+```
+
+`litenv upgrade` is the same command. Running sites keep running; open `tray` and `ui` again to get the
+new version. Nothing updates by itself. PHP and the other tools are updated with `litenv install`, for
+example `litenv install php 8.3` for the newest 8.3.
 
 ## Quick start
 
-You need Windows 10 or 11 and, to build, [Rust](https://rustup.rs) with the MSVC Build Tools (C++
-workload). The build takes a minute or two.
-
 ```powershell
-git clone https://github.com/arrazymuhammad/litenv
-cd litenv
-cargo build --release
-$env:Path = "$PWD\target\release;$env:Path"    # this terminal only
-
 cd C:\code\myapp        # a folder with index.php or public\index.php
-litenv init             # writes litenv.toml: domain, web root, PHP version
-litenv doctor --fix     # downloads what the project needs (PHP and nginx, about 40 MB)
+litenv init php8.3      # writes litenv.toml: domain, web root, PHP version
 litenv trust            # once: click Yes to trust the local CA, for https
-litenv up               # click Yes to add myapp.test to the hosts file
+litenv up               # downloads PHP and nginx the first time (about 40 MB); click Yes for the hosts file
 ```
 
 Open `https://myapp.test`. The first `up` of each project asks for the hosts file; later ones do not.
@@ -30,9 +54,6 @@ Open `https://myapp.test`. The first `up` of each project asks for the hosts fil
 Prefer buttons? `litenv ui` opens a page in your browser with your projects: start, stop, logs, databases
 and checks. It runs only while that command does; your sites keep running after you close it.
 
-- To have `litenv` in every terminal, copy the exe there with
-  `Copy-Item scripts\install.ps1 target\release; powershell -ExecutionPolicy Bypass -File target\release\install.ps1`
-  from the repo folder, then open a new terminal.
 - PHP needs Microsoft's Visual C++ runtime, which most PCs have. `litenv doctor` tells you when it is missing
   and where to get it.
 - Something else holding port 80 (Laragon, IIS, Apache)? `litenv doctor` names it.
@@ -75,6 +96,44 @@ litenv up
 
 Outside a project `litenv run` uses the newest PHP you installed.
 
+## Apache and .htaccess
+
+nginx is the default and ignores `.htaccess`. For a project that needs it:
+
+```powershell
+litenv init --server apache     # or add: server = "apache" to litenv.toml
+litenv up                       # downloads Apache the first time (about 15 MB)
+```
+
+PHP, HTTPS, `share` and the other commands work the same. One web server runs at a time: with Apache up,
+projects without a `server` line are served by it too, and a project that asks for the other one needs
+`litenv down --all` first. The build comes from [Apache Lounge](https://www.apachelounge.com/), since the
+Apache project publishes none for Windows. Apache support is new in this release.
+
+## Node, Go and other apps
+
+A program with its own web server gets the same `.test` domain and HTTPS:
+
+```powershell
+cd C:\code\api
+litenv init --app "go run ."
+litenv up                     # https://api.test
+```
+
+`up` picks a free port, starts the program with it in `PORT`, and passes the domain on to it, WebSockets
+included. If your program takes the port as an argument, write `{port}`:
+
+```toml
+[app]
+command = "npm run dev -- --port {port} --strictPort"    # Vite
+# port = 3000                                            # a fixed port instead of a free one
+```
+
+The program has to read that port: a Go program does it with `os.Getenv("PORT")`. It keeps running after
+the terminal is closed; `litenv logs app-<domain>` shows its output, `litenv down` stops it. It is not
+restarted when it crashes: run `litenv up` again. Vite is told to accept the domain. `litenv install go`
+or `node`, then `litenv use`, pins a version; otherwise the one on your PATH is used.
+
 ## Database
 
 ```powershell
@@ -96,6 +155,7 @@ User `root` (MariaDB, MySQL) or `postgres` (PostgreSQL), no password, on 127.0.0
 name = "myapp"
 domain = "myapp.test"
 root = "public"
+# server = "apache"         # for .htaccess; the default is nginx
 
 [php]
 version = "8.4"
@@ -170,10 +230,10 @@ litenv import laragon --root C:\laragon --apply --databases   # write litenv.tom
 
 | | LitEnv | Laragon |
 |---|---|---|
-| Interface | command line, local web page, JSON, MCP | window and tray |
+| Interface | command line, local web page, tray icon, JSON, MCP | window and tray |
 | Project config | `litenv.toml` in the repo | app settings and generated vhosts |
 | Services | keep running after the terminal closes | run while the app does |
-| Web server | nginx | Apache or nginx |
+| Web server | nginx or Apache | Apache or nginx |
 
 [EnvKit](https://laravel-news.com/envkit-a-local-development-stack-for-laravel-on-windows-and-macos)
 is another alternative: a free desktop app for Windows and macOS (beta, as of December 2026) that also
@@ -182,7 +242,7 @@ has an MCP server. Pick it if you want a desktop app; LitEnv is built for a term
 ## Limitations
 
 - Windows only.
-- nginx only: no Apache or Caddy, so `.htaccess` rules are ignored.
+- One web server at a time: nginx and Apache sites do not run side by side. No Caddy.
 - Redis is a community build; PHP has no `redis` extension here (use Predis).
 - A crashed service is not restarted; `litenv up` starts it again.
 - Database accounts have no password. Local development only.

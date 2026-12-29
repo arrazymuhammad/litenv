@@ -18,6 +18,7 @@ mod registry;
 mod runtime;
 mod runtimes;
 mod schema;
+mod selfupdate;
 mod services;
 mod share;
 mod stack;
@@ -25,6 +26,7 @@ mod system;
 mod tls;
 mod tray;
 mod ui;
+mod web;
 mod webconf;
 
 use anyhow::Result;
@@ -42,6 +44,15 @@ struct Cli {
 enum Command {
     /// Create a litenv.toml in the current directory
     Init {
+        /// PHP version for this project, like `php8.2` or `php 8.2`. An existing litenv.toml gets the new version
+        #[arg(num_args = 0..=2, value_name = "PHP")]
+        php: Vec<String>,
+        /// Web server: nginx (default) or apache, for projects that need .htaccess
+        #[arg(long)]
+        server: Option<String>,
+        /// For a Node, Go or other program with its own port: the command that starts it
+        #[arg(long)]
+        app: Option<String>,
         /// Overwrite an existing litenv.toml
         #[arg(long)]
         force: bool,
@@ -294,6 +305,15 @@ enum Command {
     },
     /// JSON Schema of a --json output, e.g. `litenv schema db create` (none: all of them)
     Schema { command: Vec<String> },
+    /// Replace LitEnv with the newest release (SHA-256 checked)
+    #[command(name = "self-update", visible_alias = "upgrade")]
+    SelfUpdate {
+        /// Only say whether there is a newer release
+        #[arg(long)]
+        check: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Internal: elevated hosts-file edit started by link/unlink after the UAC prompt
     #[command(hide = true)]
     HostsApply {
@@ -329,6 +349,7 @@ fn main() {
             | Command::Mcp { json: true, .. }
             | Command::Autostart { json: true, .. }
             | Command::Purge { json: true, .. }
+            | Command::SelfUpdate { json: true, .. }
             | Command::Import { json: true, .. }
     );
     if let Err(e) = run(cli) {
@@ -350,7 +371,12 @@ fn main() {
 
 fn run(cli: Cli) -> Result<()> {
     match cli.command {
-        Command::Init { force } => config::init(force),
+        Command::Init {
+            php,
+            server,
+            app,
+            force,
+        } => config::init(&php, server.as_deref(), app.as_deref(), force),
         Command::Doctor { json, fix } => doctor::run(json, fix),
         Command::Status { json } => config::status(json),
         Command::Trust { json } => tls::trust(json),
@@ -417,6 +443,7 @@ fn run(cli: Cli) -> Result<()> {
         ),
         Command::Autostart { action, json } => system::autostart(action, json),
         Command::Purge { yes, data, json } => system::purge(yes, data, json),
+        Command::SelfUpdate { check, json } => selfupdate::run(check, json),
         Command::Schema { command } => schema::run(&command),
         Command::Ui {
             port,

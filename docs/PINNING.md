@@ -43,6 +43,19 @@ nginx, reviewed so far:
 |---|---|---|
 | 1.30.9 | 2026-12-21 | Roman Arutyunyan (RSA 43387825DDB1BB97EC36BA5D007C8D7C15D87369), key from nginx.org/keys/arut.key |
 
+## Apache httpd (Apache Lounge)
+
+1. Download the zip, its `.zip.asc`, its `.zip.txt` (SHA-256) and the signer's public key from
+   https://www.apachelounge.com/download/ into a fresh empty folder.
+2. With an isolated keyring, import the key and run `gpg --verify <zip>.asc <zip>`; then `sha256sum` and
+   compare with the `.txt`.
+3. Add version, build and hash to `APACHE_PINNED` (`src/registry.rs`), `cargo test`,
+   `litenv install apache <ver> --dry-run`.
+
+| Version | Verified | Signed by |
+|---|---|---|
+| 2.4.72 (261209, VS18) | 2026-12-25 | Steffen Land (`3D49 885E ADE8 BC39 9F46 D5DD BEE8 8A78 29C1 7558`). The key comes from the same site as the file; its fingerprint was not compared with a second source |
+
 ## WordPress
 
 wordpress.org publishes SHA-1 and MD5 for a release, no SHA-256 and no signature. To pin a new one:

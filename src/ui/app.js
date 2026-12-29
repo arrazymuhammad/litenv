@@ -274,7 +274,7 @@ function overview(p, box) {
       'dl',
       { class: 'facts' },
       ...fact('Address', p.url),
-      ...fact('PHP', p.php || 'newest installed'),
+      ...fact(p.app ? 'Kind' : 'PHP', p.app ? 'app with its own port' : p.php || 'newest installed'),
       ...fact('Database', db),
       ...fact('Hosts file', p.linked ? 'linked' : 'not linked yet; Start asks Windows for permission'),
       ...fact('HTTPS', state.ca_trusted ? 'trusted' : 'not trusted yet; run litenv trust once in a terminal'),
@@ -291,7 +291,7 @@ function overview(p, box) {
 }
 
 function logs(p, box) {
-  const names = ['nginx-error', 'nginx-access', ...(p.services || []).map((s) => s.name)];
+  const names = ['nginx-error', 'nginx-access', 'apache-error', 'apache-access', ...(p.services || []).map((s) => s.name)];
   if (p.db) names.push(p.db.engine);
   const pick = el('select', { id: 'log-name' }, ...names.map((n) => el('option', { value: n }, n)));
   const out = el('pre', { class: 'log', tabindex: '0', 'aria-label': 'Log' });

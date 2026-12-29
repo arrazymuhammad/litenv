@@ -72,6 +72,18 @@ fn composer_shim(home: &Path, php: &str, composer: &str) -> Result<PathBuf> {
 
 /// Every pinned tool (which must be installed), then the newest installed of the rest.
 pub fn resolve() -> Result<Runtime> {
+    let rt = available()?;
+    if rt.tools.is_empty() {
+        coded!(
+            NOT_INSTALLED,
+            "no runtimes installed yet. Fix: litenv install php 8.4"
+        );
+    }
+    Ok(rt)
+}
+
+/// The same, also when LitEnv has no runtime at all: a project's program may be installed otherwise.
+pub(crate) fn available() -> Result<Runtime> {
     let project = config::find_file().map(|p| config::load(&p)).transpose()?;
     let project = project.as_ref();
     let home = paths::home()?;
@@ -132,12 +144,6 @@ pub fn resolve() -> Result<Runtime> {
     }
     if let (Some(php), Some(composer)) = (php, composer) {
         rt.path.push(composer_shim(&home, &php, &composer)?);
-    }
-    if rt.tools.is_empty() {
-        coded!(
-            NOT_INSTALLED,
-            "no runtimes installed yet. Fix: litenv install php 8.4"
-        );
     }
     // corepack (pnpm, yarn) otherwise stops to ask before downloading.
     rt.env

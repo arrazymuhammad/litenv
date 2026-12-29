@@ -153,7 +153,7 @@ pub fn plan(dir: &Path, processes: &[(String, Vec<String>)]) -> Result<Plan> {
     if processes.is_empty() {
         return Ok(Plan::default());
     }
-    let rt = runtime::resolve()?;
+    let rt = runtime::available()?;
     let path = runtime::joined_path(&rt.path)?;
     let launches = processes
         .iter()
@@ -173,6 +173,58 @@ pub fn plan(dir: &Path, processes: &[(String, Vec<String>)]) -> Result<Plan> {
     let mut env = vec![("PATH".to_string(), path.to_string_lossy().into_owned())];
     env.extend(rt.env);
     Ok(Plan { launches, env })
+}
+
+// ---------- the app behind a domain ----------
+
+pub fn app_service(domain: &str) -> String {
+    format!("app-{domain}")
+}
+
+/// The `[app]` command with `{port}` filled in, its program found.
+pub fn plan_app(dir: &Path, app: &config::AppCfg, port: u16) -> Result<(Plan, String)> {
+    let mut command = argv("app", &app.command).context("[app] command")?;
+    for part in &mut command {
+        *part = part.replace("{port}", &port.to_string());
+    }
+    let text = command.join(" ");
+    let plan = plan(dir, &[("app".to_string(), command)])?;
+    Ok((plan, text))
+}
+
+pub fn start_app(
+    sup: &Supervisor,
+    dir: &Path,
+    domain: &str,
+    plan: &Plan,
+    port: u16,
+) -> Result<Svc> {
+    let launch = plan.launches.first().context("no app command")?;
+    let port_text = port.to_string();
+    let mut envs: Vec<(&str, &str)> = plan
+        .env
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    envs.push(("PORT", &port_text));
+    // Listen on this PC only, where the framework reads it.
+    envs.push(("HOST", "127.0.0.1"));
+    // Vite refuses a Host it was not told about.
+    envs.push(("__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS", domain));
+    sup.start_with_env(
+        &app_service(domain),
+        &launch.exe,
+        &launch.args,
+        dir,
+        Some(port),
+        &envs,
+    )
+}
+
+/// Stops one service together with everything it started.
+pub fn stop_tree(sup: &Supervisor, name: &str, grace: Duration) -> Result<bool> {
+    let tree = sup.running(name)?.map(|r| kill_tree(r.pid));
+    sup.stop(name, tree, grace)
 }
 
 /// (Re)starts every process of the project, so it runs the current code and settings.

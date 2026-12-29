@@ -22,6 +22,11 @@ pub const TOOLS: &[Tool] = &[
         hosts: &["downloads.php.net"],
     },
     Tool {
+        name: "apache",
+        about: "Apache httpd from Apache Lounge, for .htaccess (reviewed, pinned SHA-256: see docs/PINNING.md)",
+        hosts: &["www.apachelounge.com"],
+    },
+    Tool {
         name: "nginx",
         about: "nginx stable (reviewed, pinned SHA-256: see docs/PINNING.md)",
         hosts: &["nginx.org"],
@@ -172,6 +177,7 @@ pub fn resolve(c: &Client, tool: &str, req: Option<&str>) -> Result<Resolved> {
     let t = find_tool(tool)?;
     let r = match t.name {
         "php" => resolve_php(c, req)?,
+        "apache" => resolve_apache(req)?,
         "nginx" => resolve_nginx(req)?,
         "node" => resolve_node(c, req)?,
         "composer" => resolve_composer(c, req)?,
@@ -319,6 +325,41 @@ fn resolve_nginx(req: Option<&str>) -> Result<Resolved> {
         tool: "nginx",
         version: version.to_string(),
         urls: vec![format!("https://nginx.org/download/nginx-{version}.zip")],
+        sha256: sha256.to_string(),
+        size: None,
+        layout: Layout::Zip,
+    })
+}
+
+// ---------- Apache (pinned) ----------
+
+/// The Apache project publishes no Windows build; Apache Lounge is where its documentation points first.
+/// Pinned after checking their PGP signature: version, build, SHA-256.
+pub const APACHE_PINNED: &[(&str, &str, &str)] = &[(
+    "2.4.72",
+    "261209-Win64-VS18",
+    "12940ba85884332b3cbf6c0e3b03dd74819087df6bc42032b4105b7d847c61a2",
+)];
+
+fn resolve_apache(req: Option<&str>) -> Result<Resolved> {
+    let (version, build, sha256) = APACHE_PINNED
+        .iter()
+        .find(|(v, _, _)| req.is_none_or(|r| matches_req(v, r)))
+        .with_context(|| {
+            let all: Vec<_> = APACHE_PINNED.iter().map(|(v, _, _)| *v).collect();
+            format!(
+                "Apache {} is not available: only reviewed versions can be installed ({}). See docs/PINNING.md",
+                req.unwrap_or("?"),
+                all.join(", ")
+            )
+        })?;
+    let series = build.rsplit('-').next().unwrap_or_default();
+    Ok(Resolved {
+        tool: "apache",
+        version: version.to_string(),
+        urls: vec![format!(
+            "https://www.apachelounge.com/download/{series}/binaries/httpd-{version}-{build}.zip"
+        )],
         sha256: sha256.to_string(),
         size: None,
         layout: Layout::Zip,

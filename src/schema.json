@@ -1,4 +1,35 @@
 {
+ "self-update": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "current": {
+    "type": "string"
+   },
+   "latest": {
+    "type": "string"
+   },
+   "update_available": {
+    "type": "boolean"
+   },
+   "updated": {
+    "type": "boolean"
+   },
+   "path": {
+    "type": "string"
+   }
+  },
+  "required": [
+   "ok",
+   "current",
+   "latest",
+   "update_available",
+   "updated",
+   "path"
+  ]
+ },
  "error": {
   "type": "object",
   "properties": {
@@ -302,7 +333,10 @@
     "type": "string"
    },
    "php": {
-    "type": "object",
+    "type": [
+     "object",
+     "null"
+    ],
     "properties": {
      "version": {
       "type": "string"
@@ -338,9 +372,12 @@
      "workers"
     ]
    },
-   "nginx": {
+   "server": {
     "type": "object",
     "properties": {
+     "name": {
+      "type": "string"
+     },
      "version": {
       "type": "string"
      },
@@ -431,12 +468,20 @@
      {
       "type": "object",
       "properties": {
-       "host": { "type": "string" },
-       "port": { "type": "integer" },
-       "pid": { "type": "integer" }
+       "host": {
+        "type": "string"
+       },
+       "port": {
+        "type": "integer"
+       },
+       "pid": {
+        "type": "integer"
+       }
       }
      },
-     { "type": "null" }
+     {
+      "type": "null"
+     }
     ]
    },
    "mail": {
@@ -500,6 +545,42 @@
    },
    "reused_php_pool": {
     "type": "boolean"
+   },
+   "installed": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
+   "app": {
+    "type": [
+     "object",
+     "null"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "pid": {
+      "type": "integer"
+     },
+     "port": {
+      "type": "integer"
+     },
+     "command": {
+      "type": "string"
+     },
+     "listening": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "name",
+     "pid",
+     "port",
+     "command",
+     "listening"
+    ]
    }
   },
   "required": [
@@ -508,13 +589,15 @@
    "domain",
    "url",
    "php",
-   "nginx",
+   "server",
    "https",
    "db",
    "mail",
    "processes",
    "hosts",
-   "reused_php_pool"
+   "reused_php_pool",
+   "installed",
+   "app"
   ]
  },
  "restart": {
@@ -533,7 +616,10 @@
     "type": "string"
    },
    "php": {
-    "type": "object",
+    "type": [
+     "object",
+     "null"
+    ],
     "properties": {
      "version": {
       "type": "string"
@@ -569,9 +655,12 @@
      "workers"
     ]
    },
-   "nginx": {
+   "server": {
     "type": "object",
     "properties": {
+     "name": {
+      "type": "string"
+     },
      "version": {
       "type": "string"
      },
@@ -662,12 +751,20 @@
      {
       "type": "object",
       "properties": {
-       "host": { "type": "string" },
-       "port": { "type": "integer" },
-       "pid": { "type": "integer" }
+       "host": {
+        "type": "string"
+       },
+       "port": {
+        "type": "integer"
+       },
+       "pid": {
+        "type": "integer"
+       }
       }
      },
-     { "type": "null" }
+     {
+      "type": "null"
+     }
     ]
    },
    "mail": {
@@ -731,6 +828,42 @@
    },
    "reused_php_pool": {
     "type": "boolean"
+   },
+   "installed": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
+   "app": {
+    "type": [
+     "object",
+     "null"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "pid": {
+      "type": "integer"
+     },
+     "port": {
+      "type": "integer"
+     },
+     "command": {
+      "type": "string"
+     },
+     "listening": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "name",
+     "pid",
+     "port",
+     "command",
+     "listening"
+    ]
    }
   },
   "required": [
@@ -739,73 +872,155 @@
    "domain",
    "url",
    "php",
-   "nginx",
+   "server",
    "https",
    "db",
    "mail",
    "processes",
    "hosts",
-   "reused_php_pool"
+   "reused_php_pool",
+   "installed",
+   "app"
   ]
  },
  "new": {
   "type": "object",
   "properties": {
-   "database": { "type": "string" },
-   "ok": { "const": true },
-   "path": { "type": "string" },
-   "domain": { "type": "string" },
-   "url": { "type": "string" },
-   "hosts": { "type": "string" }
+   "database": {
+    "type": "string"
+   },
+   "ok": {
+    "const": true
+   },
+   "path": {
+    "type": "string"
+   },
+   "domain": {
+    "type": "string"
+   },
+   "url": {
+    "type": "string"
+   },
+   "hosts": {
+    "type": "string"
+   }
   },
-  "required": ["ok", "path", "domain", "url", "hosts"]
+  "required": [
+   "ok",
+   "path",
+   "domain",
+   "url",
+   "hosts"
+  ]
  },
  "park": {
   "type": "object",
   "properties": {
-   "ok": { "type": "boolean" },
-   "folder": { "type": "string" },
+   "ok": {
+    "type": "boolean"
+   },
+   "folder": {
+    "type": "string"
+   },
    "sites": {
     "type": "array",
     "items": {
      "type": "object",
      "properties": {
-      "path": { "type": "string" },
-      "domain": { "type": "string" },
-      "state": { "enum": ["up", "failed", "skipped", "planned"] },
-      "created": { "type": "boolean" },
-      "writes_config": { "type": "boolean" },
-      "url": { "type": "string" },
-      "error": { "type": "string" }
+      "path": {
+       "type": "string"
+      },
+      "domain": {
+       "type": "string"
+      },
+      "state": {
+       "enum": [
+        "up",
+        "failed",
+        "skipped",
+        "planned"
+       ]
+      },
+      "created": {
+       "type": "boolean"
+      },
+      "writes_config": {
+       "type": "boolean"
+      },
+      "url": {
+       "type": "string"
+      },
+      "error": {
+       "type": "string"
+      }
      },
-     "required": ["path", "state", "created"]
+     "required": [
+      "path",
+      "state",
+      "created"
+     ]
     }
    },
-   "hosts": { "type": "string" },
-   "error": { "type": "string" },
-   "code": { "type": "string" }
+   "hosts": {
+    "type": "string"
+   },
+   "error": {
+    "type": "string"
+   },
+   "code": {
+    "type": "string"
+   }
   },
-  "required": ["ok", "folder", "sites", "hosts"]
+  "required": [
+   "ok",
+   "folder",
+   "sites",
+   "hosts"
+  ]
  },
  "tray": {
   "type": "object",
   "properties": {
-   "ok": { "const": true },
-   "already_running": { "type": "boolean" },
-   "stopped": { "type": "boolean" }
+   "ok": {
+    "const": true
+   },
+   "already_running": {
+    "type": "boolean"
+   },
+   "stopped": {
+    "type": "boolean"
+   }
   },
-  "required": ["ok"]
+  "required": [
+   "ok"
+  ]
  },
  "share": {
   "type": "object",
   "properties": {
-   "ok": { "const": true },
-   "domain": { "type": "string" },
-   "public_url": { "type": "string" },
-   "warnings": { "type": "array", "items": { "type": "string" } },
-   "stopped": { "type": "boolean" }
+   "ok": {
+    "const": true
+   },
+   "domain": {
+    "type": "string"
+   },
+   "public_url": {
+    "type": "string"
+   },
+   "warnings": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
+   "stopped": {
+    "type": "boolean"
+   }
   },
-  "required": ["ok", "domain"]
+  "required": [
+   "ok",
+   "domain"
+  ]
  },
  "down": {
   "type": "object",
@@ -819,7 +1034,7 @@
      "type": "string"
     }
    },
-   "nginx": {
+   "server": {
     "type": "string"
    },
    "unlinked": {
@@ -829,7 +1044,7 @@
   "required": [
    "ok",
    "stopped",
-   "nginx",
+   "server",
    "unlinked"
   ]
  },
@@ -1410,6 +1625,9 @@
       },
       "error": {
        "type": "string"
+      },
+      "app": {
+       "type": "boolean"
       }
      },
      "required": [

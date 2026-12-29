@@ -16,6 +16,9 @@ pub struct Project {
     /// Web root relative to the project folder
     #[serde(default = "default_root")]
     pub root: String,
+    /// nginx or apache. Without it the running one, else nginx.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
     #[serde(default)]
     pub php: Option<PhpCfg>,
     #[serde(default)]
@@ -28,6 +31,19 @@ pub struct Project {
     pub processes: std::collections::BTreeMap<String, toml::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub services: Option<ServicesCfg>,
+    /// A program with its own web server (Node, Go, ...). The domain is passed on to its port, and no
+    /// PHP is used for the site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<AppCfg>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct AppCfg {
+    /// Text or a list, as in `[processes]`. `{port}` stands for the port it has to listen on.
+    pub command: toml::Value,
+    /// Without it LitEnv picks a free one and passes it as `PORT`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -100,6 +116,9 @@ pub fn load(path: &Path) -> Result<Project> {
     let p: Project =
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
     check_domain(&p.domain).with_context(|| format!("in {}", path.display()))?;
+    if let Some(server) = &p.server {
+        crate::web::Server::from_name(server).with_context(|| format!("in {}", path.display()))?;
+    }
     Ok(p)
 }
 
@@ -178,6 +197,7 @@ pub fn new_project(dir: &Path) -> Result<Project> {
         name: domain.trim_end_matches(".test").to_string(),
         domain,
         root: root_for(dir).map_or_else(default_root, String::from),
+        server: None,
         php: Some(PhpCfg {
             version: php,
             workers: None,
@@ -188,6 +208,7 @@ pub fn new_project(dir: &Path) -> Result<Project> {
         tools: Default::default(),
         processes: Default::default(),
         services: None,
+        app: None,
     })
 }
 
@@ -196,18 +217,98 @@ pub fn write_new(file: &Path, project: &Project) -> Result<()> {
         .with_context(|| format!("writing {}", file.display()))
 }
 
-pub fn init(force: bool) -> Result<()> {
+/// The version in what follows `init`: `php8.2`, `php@8.2`, `8.2`, or `php 8.2`.
+fn init_php(args: &[String]) -> Result<Option<String>> {
+    if args.is_empty() {
+        return Ok(None);
+    }
+    let joined = args.concat().to_ascii_lowercase();
+    let version = joined.strip_prefix("php").unwrap_or(&joined);
+    let version = version.strip_prefix('@').unwrap_or(version);
+    let number = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit());
+    let parts: Vec<&str> = version.split('.').collect();
+    if !(2..=3).contains(&parts.len()) || !parts.iter().all(|p| number(p)) {
+        bail!(
+            "'{}' is not a PHP version; write it like `litenv init php8.3`. `init` only picks PHP: \
+             for other runtimes use `litenv install <tool>` and `litenv use <tool> <version>`",
+            args.join(" ")
+        );
+    }
+    Ok(Some(version.to_string()))
+}
+
+pub fn init(php: &[String], server: Option<&str>, app: Option<&str>, force: bool) -> Result<()> {
+    if app.is_some_and(|c| c.trim().is_empty()) {
+        bail!("--app needs the command that starts the program, like --app \"go run .\"");
+    }
+    if app.is_some() && !php.is_empty() {
+        bail!(
+            "a site is either PHP or an app with its own port: leave out the PHP version or --app"
+        );
+    }
+    let version = init_php(php)?;
+    let server = server.map(str::to_ascii_lowercase);
+    if let Some(s) = &server {
+        crate::web::Server::from_name(s)?;
+    }
     let cwd = std::env::current_dir()?;
     let target = cwd.join(FILE_NAME);
     if target.exists() && !force {
-        bail!(
-            "{} already exists (use --force to overwrite)",
-            target.display()
+        if version.is_none() && server.is_none() && app.is_none() {
+            bail!(
+                "{} already exists (use --force to overwrite)",
+                target.display()
+            );
+        }
+        // Only what was asked for changes: the rest of the file is the user's.
+        let mut text = std::fs::read_to_string(&target)
+            .with_context(|| format!("reading {}", target.display()))?;
+        let mut now = Vec::new();
+        if let Some(v) = &version {
+            text = set_tool_version(&text, "php", v)?;
+            now.push(format!("PHP {v}"));
+        }
+        if let Some(s) = &server {
+            text = set_server(&text, s)?;
+            now.push(s.clone());
+        }
+        if let Some(command) = app {
+            text = set_app(&text, command)?;
+            now.push(format!("the app `{command}`"));
+        }
+        std::fs::write(&target, text).with_context(|| format!("writing {}", target.display()))?;
+        load(&target).context("the updated file no longer loads; check it by hand")?;
+        crate::projects::remember(&paths::home()?, &cwd)?;
+        println!(
+            "{} now uses {}\nnext: `litenv up`",
+            target.display(),
+            now.join(" and ")
         );
+        return Ok(());
     }
-    let project = new_project(&cwd)?;
+    let mut project = new_project(&cwd)?;
+    if let (Some(v), Some(cfg)) = (version, project.php.as_mut()) {
+        cfg.version = v;
+    }
+    project.server = server;
+    if let Some(command) = app {
+        project.app = Some(AppCfg {
+            command: toml::Value::String(command.into()),
+            port: None,
+        });
+        project.php = None;
+        project.root = ".".into();
+    }
     write_new(&target, &project)?;
     crate::projects::remember(&paths::home()?, &cwd)?;
+    if let Some(command) = app {
+        println!(
+            "created {}\n  http://{} goes to `{command}`, which has to listen on the port in PORT (or write {{port}} in the command)\nnext: `litenv up`",
+            target.display(),
+            project.domain
+        );
+        return Ok(());
+    }
     println!(
         "created {}\n  http://{} serves \"{}\" with PHP {}",
         target.display(),
@@ -220,8 +321,26 @@ pub fn init(force: bool) -> Result<()> {
             "  there is no index.php in this folder or in public\\ yet; `root` in {FILE_NAME} says where it will be"
         );
     }
-    println!("next: `litenv doctor` shows what is missing, `litenv up` starts the site");
+    println!("next: `litenv up` downloads what is missing and starts the site");
     Ok(())
+}
+
+/// Sets `server` in litenv.toml text, keeping the rest.
+fn set_server(text: &str, server: &str) -> Result<String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().context("parsing litenv.toml")?;
+    doc["server"] = toml_edit::value(server);
+    Ok(doc.to_string())
+}
+
+/// Sets `[app] command` in litenv.toml text, keeping the rest.
+fn set_app(text: &str, command: &str) -> Result<String> {
+    use toml_edit::{DocumentMut, Item, Table, value};
+    let mut doc: DocumentMut = text.parse().context("parsing litenv.toml")?;
+    doc.entry("app")
+        .or_insert(Item::Table(Table::new()))
+        .as_table_mut()
+        .context("[app] in litenv.toml is not a table")?["command"] = value(command);
+    Ok(doc.to_string())
 }
 
 /// Pins `tool` to `version` in litenv.toml text, keeping comments, order and unknown keys.
@@ -386,6 +505,31 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = "# my app\nname = \"app\"\ndomain = \"app.test\"\nextra = \"keep me\"\n\n[php]\nversion = \"8.2\" # old\n";
+
+    #[test]
+    fn init_reads_the_php_version_in_its_common_spellings() {
+        let read = |a: &[&str]| init_php(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        for a in [
+            &["php8.2"][..],
+            &["PHP8.2"],
+            &["php@8.2"],
+            &["8.2"],
+            &["php", "8.2"],
+        ] {
+            assert_eq!(read(a).unwrap().as_deref(), Some("8.2"), "{a:?}");
+        }
+        assert_eq!(read(&["php8.2.29"]).unwrap().as_deref(), Some("8.2.29"));
+        assert_eq!(read(&[]).unwrap(), None);
+        for a in [
+            &["go"][..],
+            &["php"],
+            &["php8"],
+            &["node", "22"],
+            &["php8.x"],
+        ] {
+            assert!(read(a).is_err(), "{a:?}");
+        }
+    }
 
     #[test]
     fn use_keeps_comments_and_unknown_keys() {

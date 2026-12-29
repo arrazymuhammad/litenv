@@ -66,8 +66,23 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "init",
-        about: "Create litenv.toml in a project folder.",
-        params: &[DIR],
+        about: "Create litenv.toml in a project folder. With `php` it picks that PHP version, also in an existing file.",
+        params: &[
+            DIR,
+            ("php", "string", false, "PHP series, e.g. 8.3"),
+            (
+                "server",
+                "string",
+                false,
+                "nginx (default) or apache, for .htaccess",
+            ),
+            (
+                "app",
+                "string",
+                false,
+                "for a Node or Go program: the command that starts it",
+            ),
+        ],
     },
     Tool {
         name: "park",
@@ -142,7 +157,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "up",
-        about: "Start the project's site, database, mail catcher and processes. Linking the domain in the hosts file shows a Windows UAC prompt to the user the first time; set hosts=false to skip.",
+        about: "Start the project's site, database, mail catcher and processes, downloading missing tools first (may take minutes). Linking the domain in the hosts file shows a Windows UAC prompt to the user the first time; set hosts=false to skip.",
         params: &[
             DIR,
             (
@@ -326,7 +341,18 @@ fn command_for(name: &str, args: &Value) -> Result<(Vec<String>, Option<PathBuf>
                 push(&["--fix"]);
             }
         }
-        "init" => push(&["init"]),
+        "init" => {
+            push(&["init"]);
+            if let Some(v) = text("php")? {
+                push(&[&v]);
+            }
+            if let Some(v) = text("server")? {
+                push(&["--server", &v]);
+            }
+            if let Some(v) = text("app")? {
+                push(&["--app", &v]);
+            }
+        }
         "install_list" => push(&["install", "--list"]),
         "install" => {
             push(&["install", &need("tool")?]);

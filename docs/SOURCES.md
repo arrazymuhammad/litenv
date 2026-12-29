@@ -7,9 +7,13 @@ nginx). A download is installed only if its SHA-256 matches the value from the s
 | Tool | Index | SHA-256 from |
 |---|---|---|
 | PHP (NTS, x64) | `downloads.php.net/~windows/releases/releases.json` | the index |
+| Apache httpd (Apache Lounge build) | versions listed in LitEnv | reviewed by hand and pinned, see [PINNING.md](PINNING.md) |
 | nginx | versions listed in LitEnv | reviewed by hand and pinned, see [PINNING.md](PINNING.md) |
 | MariaDB | `downloads.mariadb.org/rest-api/mariadb/` | the index |
 | PostgreSQL | `www.enterprisedb.com/download-postgresql-binaries` | the `.sha256` file at `get.enterprisedb.com` |
+| MySQL | versions listed in LitEnv | reviewed by hand and pinned, see [PINNING.md](PINNING.md) |
+| phpMyAdmin | `www.phpmyadmin.net/home_page/version.json` | the `.sha256` file at `files.phpmyadmin.net` |
+| Redis (community build), cloudflared | the project's GitHub releases | the asset digest in the GitHub API |
 | Composer | `getcomposer.org/versions` | the `.sha256sum` file next to it |
 | Mailpit, Bun, MinGit | the project's GitHub releases | the asset digest in the GitHub API |
 | Node.js | `nodejs.org/dist/index.json` | `SHASUMS256.txt` of that version |
@@ -20,7 +24,8 @@ nginx). A download is installed only if its SHA-256 matches the value from the s
 
 PHP also gets the Mozilla CA bundle from `curl.se`, checked against the `.sha256` file next to it.
 
-Not offered: Redis and Memcached have no official Windows build, and Apache httpd is only available from
-third parties.
+Redis has no official Windows build, so it comes from
+[redis-windows](https://github.com/redis-windows/redis-windows). The Apache project publishes no Windows build; LitEnv uses Apache Lounge, where its documentation points
+first. Not offered: Memcached.
 
 A new tool needs an official source that publishes a SHA-256, or a hash reviewed as in PINNING.md.

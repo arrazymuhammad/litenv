@@ -88,6 +88,7 @@ fn describe(home: &Path, sup: &Supervisor, dir: &Path, linked: &[String], truste
         "url": format!("{}://{}", if https { "https" } else { "http" }, p.domain),
         "state": state,
         "services": services,
+        "app": p.app.is_some(),
         "php": p.php.map(|c| c.version),
         "db": p.db.map(|d| json!({ "engine": d.engine, "version": d.version })),
         "linked": linked.iter().any(|d| d.eq_ignore_ascii_case(&p.domain)),

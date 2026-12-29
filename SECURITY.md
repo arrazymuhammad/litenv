@@ -6,11 +6,13 @@ repository, not in a public issue.
 
 ## What LitEnv touches
 - **Downloads:** only from each vendor's own site over HTTPS, accepted only if the SHA-256 matches the
-  vendor's published value (nginx: a hash reviewed and pinned in the source, see `docs/PINNING.md`).
+  vendor's published value (nginx, Apache and MySQL: a hash reviewed and pinned in the source, see
+  `docs/PINNING.md`). Redis is a community build from GitHub (`docs/SOURCES.md`).
 - **Administrator:** only to edit the hosts file, through a UAC prompt. Lines it adds end in `# litenv`.
 - **Certificates:** one CA per LitEnv home, restricted by name constraint to `.test`, added to your user
   store only when you run `litenv trust`. Its key is readable by your account only.
-- **Network:** every server it starts listens on 127.0.0.1.
+- **Network:** every server it starts listens on 127.0.0.1. The exception you ask for is `litenv share`,
+  which gives one site a public address until you stop it.
 - **`litenv ui`:** can start programs, so it listens on 127.0.0.1 only, on a random port, and refuses every
   call without the random key in the address it prints, and every request that comes from another site. The
   key changes on each start. The page cannot delete a database or add a certificate.

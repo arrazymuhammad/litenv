@@ -40,6 +40,12 @@ if ($Uninstall) {
 $source = Join-Path $PSScriptRoot 'litenv.exe'
 if (-not (Test-Path $source)) { throw "litenv.exe is not next to this script ($PSScriptRoot)" }
 New-Item -ItemType Directory -Force $Destination | Out-Null
+# A running litenv (tray, ui, an MCP client) locks the file against writing, not against renaming.
+if (Test-Path $exe) {
+    Remove-Item "$exe.old" -Force -ErrorAction SilentlyContinue
+    Move-Item $exe "$exe.old" -Force
+}
 Copy-Item $source $exe -Force
+Remove-Item "$exe.old" -Force -ErrorAction SilentlyContinue
 "Installed $exe"
 if (-not $NoPath) { Set-LitEnvPath $true }

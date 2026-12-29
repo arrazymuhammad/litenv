@@ -25,11 +25,17 @@ const PORTS: &[(u16, &str, &[&str])] = &[
 ];
 
 /// Tools a project needs: nginx plus everything litenv.toml names that LitEnv installs.
-fn needed(project: &config::Project) -> Vec<(String, Option<String>)> {
+pub(crate) fn needed(project: &config::Project) -> Vec<(String, Option<String>)> {
     let mut out = Vec::new();
-    if let Some(php) = &project.php {
+    let php = project.php.as_ref().filter(|_| project.app.is_none());
+    if let Some(php) = php {
         out.push(("php".to_string(), Some(php.version.clone())));
-        out.push(("nginx".to_string(), None));
+    }
+    if php.is_some() || project.app.is_some() {
+        let server = crate::paths::home()
+            .and_then(|h| crate::web::wanted(&Supervisor::new(h), project))
+            .map_or("nginx", |s| s.name());
+        out.push((server.to_string(), None));
     }
     if let Some(db) = &project.db
         && crate::db::Engine::from_name(&db.engine).is_some()
@@ -48,7 +54,7 @@ fn needed(project: &config::Project) -> Vec<(String, Option<String>)> {
     out
 }
 
-fn spec(tool: &str, version: &Option<String>) -> String {
+pub(crate) fn spec(tool: &str, version: &Option<String>) -> String {
     match version {
         Some(v) => format!("{tool} {v}"),
         None => tool.to_string(),
@@ -265,13 +271,13 @@ fn check_port(port: u16, label: &str, used: bool) -> Check {
     // nginx listens on 443 too, but its saved state only names port 80.
     if let Some((pid, _)) = port_holder(port)
         && let Ok(home) = paths::home()
-        && let Ok(Some(nginx)) = Supervisor::new(home).running("nginx")
-        && crate::proc::runs(pid, &nginx.exe)
+        && let Ok(Some((server, svc))) = crate::web::running(&Supervisor::new(home))
+        && crate::proc::runs(pid, &svc.exe)
     {
         return Check {
             name,
             ok: true,
-            detail: format!("in use by LitEnv's nginx (PID {pid})"),
+            detail: format!("in use by LitEnv's {} (PID {pid})", server.name()),
             fix: None,
         };
     }

@@ -5,7 +5,7 @@
 
 use crate::error::coded;
 use crate::proc::{self, Supervisor};
-use crate::{config, install, paths, phpmyadmin, stack, webconf};
+use crate::{config, install, paths, phpmyadmin, stack, web, webconf};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 use std::fs;
@@ -47,6 +47,9 @@ fn public_host(log: &str) -> Option<String> {
 /// The site's server block once more, for the public name, without the certificate. Visitors come
 /// in over https, so PHP is told so.
 fn with_public_block(vhost: &str, domain: &str, host: &str) -> Result<String> {
+    if vhost.contains("\n# http-begin\n") {
+        return with_apache_block(vhost, domain, host);
+    }
     let start = vhost
         .find("\nserver {")
         .context("the site's config has no server block")?;
@@ -60,6 +63,7 @@ fn with_public_block(vhost: &str, domain: &str, host: &str) -> Result<String> {
         if tls {
             continue;
         }
+        let line = line.replace("X-Forwarded-Proto $scheme;", "X-Forwarded-Proto https;");
         block.push_str(&line.replace(&name, &format!("server_name {host};")));
         block.push('\n');
         if t.starts_with("fastcgi_param SCRIPT_FILENAME") {
@@ -69,6 +73,24 @@ fn with_public_block(vhost: &str, domain: &str, host: &str) -> Result<String> {
     if !block.contains(&format!("server_name {host};")) {
         bail!("the site's config does not name {domain}; run `litenv up` again");
     }
+    Ok(format!("{}\n# shared as {host}\n{block}", vhost.trim_end()))
+}
+
+/// The same for Apache, whose config marks the plain HTTP virtual host.
+fn with_apache_block(vhost: &str, domain: &str, host: &str) -> Result<String> {
+    let block = vhost
+        .split_once("\n# http-begin\n")
+        .and_then(|(_, rest)| rest.split_once("# http-end"))
+        .map(|(block, _)| block)
+        .context("the site's config has no http block")?;
+    let name = format!("ServerName {domain}\n");
+    if !block.contains(&name) {
+        bail!("the site's config does not name {domain}; run `litenv up` again");
+    }
+    let block = block
+        .replace(&name, &format!("ServerName {host}\n"))
+        .replace("X-Forwarded-Proto \"http\"", "X-Forwarded-Proto \"https\"")
+        .replace("</VirtualHost>", "    SetEnv HTTPS on\n</VirtualHost>");
     Ok(format!("{}\n# shared as {host}\n{block}", vhost.trim_end()))
 }
 
@@ -129,9 +151,7 @@ pub fn run(stop: bool, json_out: bool) -> Result<()> {
     let _lock = proc::lock(&home)?;
     let sup = Supervisor::new(&home);
     let name = service_name(&domain);
-    let vhost = webconf::nginx_prefix(&home)
-        .join("sites")
-        .join(format!("{domain}.conf"));
+    let vhost = web::vhost(&home, &domain);
     let ours = webconf::project_of(&vhost).is_some_and(|p| paths::same(&p, dir));
 
     if stop {
@@ -139,7 +159,7 @@ pub fn run(stop: bool, json_out: bool) -> Result<()> {
         if ours {
             let text = fs::read_to_string(&vhost)?;
             fs::write(&vhost, without_public_block(&text))?;
-            stack::reload_nginx(&home, &sup)?;
+            stack::reload_server(&home, &sup)?;
         }
         if json_out {
             println!(
@@ -170,14 +190,13 @@ pub fn run(stop: bool, json_out: bool) -> Result<()> {
 
     let text = fs::read_to_string(&vhost)?;
     let plain = without_public_block(&text);
-    let nginx = sup
-        .running("nginx")?
-        .context("nginx is not running; run `litenv up`")?;
+    let (server, svc) =
+        web::running(&sup)?.context("the web server is not running; run `litenv up`")?;
     let applied = with_public_block(&plain, &domain, &host).and_then(|shared| {
         fs::write(&vhost, shared)?;
-        webconf::nginx_test(Path::new(&nginx.exe), &home)?;
+        server.test(Path::new(&svc.exe), &home)?;
         fs::write(host_file(&home, &domain), &host)?;
-        stack::reload_nginx(&home, &sup)
+        stack::reload_server(&home, &sup)
     });
     if let Err(e) = applied {
         fs::write(&vhost, plain)?;
@@ -257,6 +276,20 @@ mod tests {
             !public.contains("ssl") && !public.contains("a.test"),
             "{public}"
         );
+        assert_eq!(without_public_block(&shared), vhost);
+        assert!(with_public_block(vhost, "b.test", "p.trycloudflare.com").is_err());
+    }
+
+    #[test]
+    fn the_apache_public_block_is_a_plain_copy_under_the_public_name() {
+        let vhost = "# x\n# http-begin\n<VirtualHost 127.0.0.1:80>\n    ServerName a.test\n</VirtualHost>\n# http-end\n<VirtualHost 127.0.0.1:443>\n    ServerName a.test\n    SSLEngine on\n</VirtualHost>\n";
+        let shared = with_public_block(vhost, "a.test", "p.trycloudflare.com").unwrap();
+        let public = &shared[shared.find("# shared as").unwrap()..];
+        assert!(
+            public.contains("ServerName p.trycloudflare.com\n"),
+            "{public}"
+        );
+        assert!(public.contains("SetEnv HTTPS on") && !public.contains("SSLEngine"));
         assert_eq!(without_public_block(&shared), vhost);
         assert!(with_public_block(vhost, "b.test", "p.trycloudflare.com").is_err());
     }

@@ -206,6 +206,37 @@ impl Supervisor {
     }
 }
 
+/// Sets a named event of another process. Apache is told to reload and stop this way.
+#[cfg(windows)]
+pub fn set_event(name: &str) -> Result<()> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: `wide` ends in a zero and outlives the call; a null handle is checked before use.
+    let ok = unsafe {
+        let h = OpenEventW(EVENT_MODIFY_STATE, 0, wide.as_ptr());
+        if h.is_null() {
+            false
+        } else {
+            let set = SetEvent(h) != 0;
+            CloseHandle(h);
+            set
+        }
+    };
+    if !ok {
+        bail!(
+            "could not signal '{name}': {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn set_event(name: &str) -> Result<()> {
+    bail!("'{name}': events are a Windows thing")
+}
+
 /// Process `pid` is running the program `exe`.
 #[cfg(windows)]
 pub fn runs(pid: u32, exe: &str) -> bool {

@@ -28,7 +28,7 @@ pub fn engine() -> Result<Engine> {
     }
     coded!(
         NOT_INSTALLED,
-        "phpMyAdmin needs MariaDB or MySQL. Fix: litenv install mariadb"
+        "this needs MariaDB or MySQL. Fix: litenv install mariadb"
     )
 }
 
