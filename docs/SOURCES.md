@@ -15,7 +15,7 @@ nginx). A download is installed only if its SHA-256 matches the value from the s
 | phpMyAdmin | `www.phpmyadmin.net/home_page/version.json` | the `.sha256` file at `files.phpmyadmin.net` |
 | Redis (community build), cloudflared | the project's GitHub releases | the asset digest in the GitHub API |
 | Composer | `getcomposer.org/versions` | the `.sha256sum` file next to it |
-| Mailpit, Bun, MinGit | the project's GitHub releases | the asset digest in the GitHub API |
+| Mailpit, Meilisearch (community edition), Bun, MinGit | the project's GitHub releases | the asset digest in the GitHub API |
 | Node.js | `nodejs.org/dist/index.json` | `SHASUMS256.txt` of that version |
 | Python | `www.python.org/ftp/python/index-windows.json` | the index |
 | Go | `go.dev/dl/?mode=json` | the index |

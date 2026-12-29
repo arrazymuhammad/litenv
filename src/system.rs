@@ -256,6 +256,7 @@ pub fn purge(yes: bool, data: bool, json_out: bool) -> Result<()> {
     }
     // Order matters: services hold files open, and the CA files are needed to untrust it.
     stack::stop_everything()?;
+    crate::ui::stop(&home);
     if login {
         remove_login_entry(&home)?;
     }

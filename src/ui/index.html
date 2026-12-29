@@ -5,25 +5,23 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>LitEnv</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23157f5b'/%3E%3Cpath d='M5 4v8h6' fill='none' stroke='%23fff' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2316181d'/%3E%3Cpath d='M7 6h6v14h12v6H7z' fill='%23f4f2ec'/%3E%3Crect x='19' y='6' width='7' height='7' fill='%23ffb224'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <header class="top">
-  <h1>LitEnv</h1>
-  <p id="shared" class="shared"></p>
-  <button id="stop-all" type="button" hidden>Stop everything</button>
+  <h1>
+    <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#16181d" stroke="#3a3e47"/><path d="M7 6h6v14h12v6H7z" fill="#f4f2ec"/><rect x="19" y="6" width="7" height="7" fill="#ffb224"/></svg>
+    LitEnv <small id="version"></small>
+  </h1>
+  <ul id="shared" class="shared" aria-label="Shared services"></ul>
+  <button id="add" type="button" class="primary">+ Add folder</button>
+  <button id="stop-all" type="button" hidden>Stop all</button>
 </header>
 <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
 <main>
-  <nav class="side" aria-label="Projects">
-    <div class="side-head">
-      <h2>Projects</h2>
-      <button id="add" type="button">Add</button>
-    </div>
-    <ul id="list"></ul>
-  </nav>
-  <section id="detail" class="detail" aria-live="off"></section>
+  <nav aria-label="Projects"><ul id="list"></ul></nav>
+  <section id="page"></section>
 </main>
 <dialog id="add-dialog" aria-labelledby="add-title">
   <form id="add-form">

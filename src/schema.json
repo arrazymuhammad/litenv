@@ -484,6 +484,28 @@
      }
     ]
    },
+   "meilisearch": {
+    "anyOf": [
+     {
+      "type": "object",
+      "properties": {
+       "url": {
+        "type": "string"
+       },
+       "pid": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "url",
+       "pid"
+      ]
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
    "mail": {
     "anyOf": [
      {
@@ -761,6 +783,28 @@
         "type": "integer"
        }
       }
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "meilisearch": {
+    "anyOf": [
+     {
+      "type": "object",
+      "properties": {
+       "url": {
+        "type": "string"
+       },
+       "pid": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "url",
+       "pid"
+      ]
      },
      {
       "type": "null"
@@ -1523,22 +1567,41 @@
   ]
  },
  "ui": {
-  "type": "object",
-  "properties": {
-   "ok": {
-    "const": true
+  "anyOf": [
+   {
+    "type": "object",
+    "properties": {
+     "ok": {
+      "const": true
+     },
+     "url": {
+      "type": "string"
+     },
+     "port": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "ok",
+     "url",
+     "port"
+    ]
    },
-   "url": {
-    "type": "string"
-   },
-   "port": {
-    "type": "integer"
+   {
+    "type": "object",
+    "properties": {
+     "ok": {
+      "const": true
+     },
+     "stopped": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "ok",
+     "stopped"
+    ]
    }
-  },
-  "required": [
-   "ok",
-   "url",
-   "port"
   ]
  },
  "projects": {

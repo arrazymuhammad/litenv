@@ -72,6 +72,11 @@ pub const TOOLS: &[Tool] = &[
         hosts: &["github.com"],
     },
     Tool {
+        name: "meilisearch",
+        about: "Meilisearch search engine (community edition)",
+        hosts: &["github.com"],
+    },
+    Tool {
         name: "cloudflared",
         about: "Cloudflare's tunnel client, used by `litenv share`",
         hosts: &["github.com"],
@@ -186,6 +191,7 @@ pub fn resolve(c: &Client, tool: &str, req: Option<&str>) -> Result<Resolved> {
         "phpmyadmin" => resolve_phpmyadmin(c, req)?,
         "mailpit" => resolve_mailpit(c, req)?,
         "redis" => resolve_redis(c, req)?,
+        "meilisearch" => resolve_meilisearch(c, req)?,
         "cloudflared" => resolve_cloudflared(c, req)?,
         "postgres" => resolve_postgres(c, req)?,
         "python" => runtimes::python(c, req)?,
@@ -750,6 +756,54 @@ fn resolve_redis(c: &Client, req: Option<&str>) -> Result<Resolved> {
         sha256,
         size: Some(size).filter(|s| *s > 0),
         layout: Layout::Zip,
+    })
+}
+
+// ---------- Meilisearch ----------
+
+/// The community binary. `meilisearch-enterprise-*` is under another license and is not taken.
+pub fn pick_meilisearch(json: &str) -> Result<(String, String, String, u64)> {
+    let v: Value = serde_json::from_str(json).context("parsing GitHub release")?;
+    let tag = v["tag_name"].as_str().context("no tag_name")?;
+    let version = tag.trim_start_matches('v');
+    // It becomes part of a folder name.
+    if !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        bail!("unexpected release name '{tag}'");
+    }
+    let name = "meilisearch-windows-amd64.exe";
+    let a = v["assets"]
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["name"] == name))
+        .with_context(|| format!("{name} not in release assets"))?;
+    let digest = a["digest"].as_str().context("asset has no digest")?;
+    let sha = digest
+        .strip_prefix("sha256:")
+        .context("digest is not sha256")?;
+    Ok((
+        version.to_string(),
+        a["browser_download_url"]
+            .as_str()
+            .context("no download url")?
+            .to_string(),
+        sha.to_string(),
+        a["size"].as_u64().unwrap_or(0),
+    ))
+}
+
+fn resolve_meilisearch(c: &Client, req: Option<&str>) -> Result<Resolved> {
+    let base = "https://api.github.com/repos/meilisearch/meilisearch/releases";
+    let url = match req {
+        None => format!("{base}/latest"),
+        Some(r) => format!("{base}/tags/v{}", r.trim_start_matches('v')),
+    };
+    let (version, dl, sha256, size) = pick_meilisearch(&get_text(c, &url)?)?;
+    Ok(Resolved {
+        tool: "meilisearch",
+        version,
+        urls: vec![dl],
+        sha256,
+        size: Some(size).filter(|s| *s > 0),
+        layout: Layout::File("meilisearch.exe"),
     })
 }
 

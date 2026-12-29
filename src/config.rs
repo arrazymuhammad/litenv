@@ -49,7 +49,7 @@ pub struct AppCfg {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct PhpCfg {
     pub version: String,
-    /// php-cgi processes for this project (each serves one request at a time). Default 4.
+    /// php-cgi processes for this project (each serves one request at a time). Default 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workers: Option<u16>,
     /// Extensions to enable on top of the usual set, e.g. `["opcache", "ldap"]`
@@ -63,7 +63,7 @@ pub struct PhpCfg {
 impl PhpCfg {
     pub fn worker_count(&self) -> Result<usize> {
         match self.workers {
-            None => Ok(4),
+            None => Ok(1),
             Some(n @ 1..=16) => Ok(n as usize),
             Some(n) => bail!("[php] workers = {n} in litenv.toml must be between 1 and 16"),
         }
@@ -90,6 +90,9 @@ pub struct ServicesCfg {
     /// Redis on 127.0.0.1:6379, without a password
     #[serde(default)]
     pub redis: bool,
+    /// Meilisearch on http://127.0.0.1:7700, without a master key
+    #[serde(default)]
+    pub meilisearch: bool,
 }
 
 fn default_root() -> String {

@@ -9,11 +9,15 @@
 use crate::proc::Supervisor;
 use crate::{mcp, paths, projects};
 use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::fs;
 use std::io::Read;
 use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 const HTML: &str = include_str!("ui/index.html");
@@ -41,6 +45,7 @@ const ALLOWED: &[&str] = &[
 struct Ui {
     port: u16,
     token: String,
+    build: String,
     /// Asking Windows whether the CA is trusted starts a program, so not on every refresh.
     trusted: Mutex<Option<(Instant, bool)>>,
 }
@@ -106,16 +111,18 @@ impl Ui {
             (Method::Get, "/") => return file("text/html; charset=utf-8", HTML),
             (Method::Get, "/app.js") => return file("text/javascript; charset=utf-8", JS),
             (Method::Get, "/app.css") => return file("text/css; charset=utf-8", CSS),
-            (Method::Post, "/api/state" | "/api/tool") => {}
+            (Method::Post, "/api/state" | "/api/tool" | "/api/file") => {}
+            (Method::Post, "/api/ping" | "/api/quit") => {}
             _ => return Reply::error(404, "not found"),
         }
         if !ask.token.is_some_and(|t| same_secret(t, &self.token)) {
             return Reply::error(401, "wrong or missing token");
         }
-        let done = if ask.path == "/api/state" {
-            self.state()
-        } else {
-            self.tool(body)
+        let done = match ask.path {
+            "/api/state" => self.state(),
+            "/api/ping" | "/api/quit" => Ok(json!({ "build": self.build })),
+            "/api/file" => file_of(body),
+            _ => self.tool(body),
         };
         done.map_or_else(
             |e| Reply::error(400, format!("{e:#}")),
@@ -139,7 +146,11 @@ impl Ui {
         let shared: Vec<Value> = Supervisor::new(&home)
             .list()?
             .into_iter()
-            .filter(|(s, _)| !s.name.starts_with("php-") && !s.name.starts_with("proc-"))
+            .filter(|(s, _)| {
+                !["php-", "proc-", "app-"]
+                    .iter()
+                    .any(|own| s.name.starts_with(own))
+            })
             .map(|(s, up)| json!({ "name": s.name, "port": s.port, "running": up }))
             .collect();
         Ok(json!({
@@ -185,7 +196,10 @@ impl Ui {
             origin: origin.as_deref(),
             token: token.as_deref(),
         };
+        let quit_asked = ask.path == "/api/quit";
         let reply = self.respond(&ask, request.as_reader());
+        // Only after the token was accepted.
+        let quit = quit_asked && reply.status == 200;
         let mut response = Response::from_string(reply.body).with_status_code(reply.status);
         for (name, value) in [
             ("Content-Type", reply.kind),
@@ -203,7 +217,22 @@ impl Ui {
         }
         // The browser may have gone away; that is no reason to stop.
         let _ = request.respond(response);
+        if quit {
+            if let Ok(home) = paths::home() {
+                let _ = fs::remove_file(record_file(&home));
+            }
+            std::process::exit(0);
+        }
     }
+}
+
+/// `{"path"}` of a listed project -> `{"text"}`, its litenv.toml.
+fn file_of(body: &mut dyn Read) -> Result<Value> {
+    let ask: Value =
+        serde_json::from_reader(body.take(MAX_BODY)).context("the request is not JSON")?;
+    let dir = ask["path"].as_str().context("no path")?;
+    let text = projects::file_text(&paths::home()?, dir.as_ref())?;
+    Ok(json!({ "text": text }))
 }
 
 fn new_token() -> Result<String> {
@@ -213,7 +242,7 @@ fn new_token() -> Result<String> {
 }
 
 #[cfg(windows)]
-fn open_browser(url: &str) -> bool {
+pub(crate) fn open_browser(url: &str) -> bool {
     use windows_sys::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
     let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
     let (verb, file) = (wide("open"), wide(url));
@@ -229,12 +258,121 @@ fn open_browser(url: &str) -> bool {
 }
 
 #[cfg(not(windows))]
-fn open_browser(_url: &str) -> bool {
+pub(crate) fn open_browser(_url: &str) -> bool {
     false
 }
 
-/// Serves the page until the process is stopped. `port` 0 takes any free one.
-pub fn run(port: u16, open: bool, json_out: bool) -> Result<()> {
+// ---------- the server in the background ----------
+
+/// Where the running server can be found again. It is in LitEnv's own folder, in the user's profile:
+/// whoever can read it can already run `litenv`.
+#[derive(Serialize, Deserialize)]
+struct Record {
+    port: u16,
+    token: String,
+}
+
+impl Record {
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/#{}", self.port, self.token)
+    }
+
+    fn call(&self, path: &str) -> Option<Value> {
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .ok()?;
+        let reply = client
+            .post(format!("http://127.0.0.1:{}{path}", self.port))
+            .header(TOKEN_HEADER, &self.token)
+            .send()
+            .ok()?;
+        reply.status().is_success().then(|| reply.json().ok())?
+    }
+}
+
+fn record_file(home: &Path) -> PathBuf {
+    home.join("conf").join("ui.json")
+}
+
+/// Changes when litenv.exe is replaced, so an old server is not mistaken for this build's.
+fn build_stamp() -> String {
+    let of_exe = || -> Option<String> {
+        let meta = std::env::current_exe().ok()?.metadata().ok()?;
+        let changed = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        Some(format!("{}-{}", meta.len(), changed.as_secs()))
+    };
+    of_exe().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+/// The server that answers now, with the build it runs.
+fn running(home: &Path) -> Option<(Record, String)> {
+    let record: Record = serde_json::from_str(&fs::read_to_string(record_file(home)).ok()?).ok()?;
+    let build = record.call("/api/ping")?["build"].as_str()?.to_string();
+    Some((record, build))
+}
+
+/// Ends the server. False when there was none.
+pub fn stop(home: &Path) -> bool {
+    let Some((record, _)) = running(home) else {
+        return false;
+    };
+    record.call("/api/quit");
+    let gone = Instant::now() + Duration::from_secs(3);
+    while running(home).is_some() && Instant::now() < gone {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
+/// Starts the server as a process of its own, so closing the terminal leaves it running.
+fn start(home: &Path, port: u16) -> Result<Record> {
+    // Neither the server nor what it starts may keep our caller's pipe open.
+    crate::proc::keep_std_handles_private();
+    let _ = fs::remove_file(record_file(home));
+    fs::create_dir_all(home.join("conf"))?;
+    let home_full = std::path::absolute(home)?;
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.args([
+        "ui",
+        "--foreground",
+        "--no-open",
+        "--port",
+        &port.to_string(),
+    ])
+    // Not the current folder: that would lock the project folder.
+    .current_dir(&home_full)
+    .env("LITENV_HOME", &home_full)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().context("starting the dashboard")?;
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        if let Some((record, _)) = running(home) {
+            return Ok(record);
+        }
+        if let Some(status) = child.try_wait()? {
+            if port != 0 {
+                bail!("port {port} is not free; leave --port out to use any");
+            }
+            bail!("the dashboard ended at once ({status})");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    bail!("the dashboard did not start")
+}
+
+/// Serves the page until it is told to stop. `port` 0 takes any free one.
+fn serve_forever(home: &Path, port: u16) -> Result<()> {
     // Services started from the page must not keep our output open after we exit.
     crate::proc::keep_std_handles_private();
     let listener = TcpListener::bind(("127.0.0.1", port))
@@ -244,19 +382,15 @@ pub fn run(port: u16, open: bool, json_out: bool) -> Result<()> {
     let ui = Arc::new(Ui {
         port,
         token: new_token()?,
+        build: build_stamp(),
         trusted: Mutex::new(None),
     });
-    let url = format!("http://127.0.0.1:{port}/#{}", ui.token);
-    if json_out {
-        println!("{}", json!({ "ok": true, "url": url, "port": port }));
-    } else {
-        println!("LitEnv is open at {url}");
-        println!("Keep this address to yourself: it can start programs on this PC.");
-        println!("Ctrl+C closes the page's server. Your sites keep running.");
-    }
-    if open && !open_browser(&url) {
-        eprintln!("could not open a browser; open the address above yourself");
-    }
+    let record = Record {
+        port,
+        token: ui.token.clone(),
+    };
+    fs::create_dir_all(home.join("conf"))?;
+    fs::write(record_file(home), serde_json::to_string(&record)?)?;
     // One thread per request: `up` can take a while, and the page keeps refreshing meanwhile.
     for request in server.incoming_requests() {
         let ui = Arc::clone(&ui);
@@ -265,14 +399,68 @@ pub fn run(port: u16, open: bool, json_out: bool) -> Result<()> {
     Ok(())
 }
 
+pub fn run(port: u16, open: bool, end: bool, foreground: bool, json_out: bool) -> Result<()> {
+    let home = paths::home()?;
+    if foreground {
+        return serve_forever(&home, port);
+    }
+    if end {
+        let stopped = stop(&home);
+        if json_out {
+            println!("{}", json!({ "ok": true, "stopped": stopped }));
+        } else if stopped {
+            println!("the dashboard is closed; your sites keep running");
+        } else {
+            println!("the dashboard was not running");
+        }
+        return Ok(());
+    }
+    let record = match running(&home) {
+        Some((record, build)) if build == build_stamp() && (port == 0 || port == record.port) => {
+            record
+        }
+        other => {
+            if other.is_some() {
+                stop(&home);
+            }
+            start(&home, port)?
+        }
+    };
+    let url = record.url();
+    if json_out {
+        println!("{}", json!({ "ok": true, "url": url, "port": record.port }));
+    } else {
+        println!("LitEnv is open at {url}");
+        println!("Keep this address to yourself: it can start programs on this PC.");
+        println!("It stays on after you close this terminal; `litenv ui --stop` closes it.");
+    }
+    if open && !open_browser(&url) {
+        eprintln!("could not open a browser; open the address above yourself");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quitting_needs_the_key() {
+        let status = |token| {
+            let mut a = ask(&Method::Post, "/api/quit");
+            a.token = token;
+            ui().respond(&a, &mut std::io::empty()).status
+        };
+        assert_eq!(status(None), 401);
+        assert_eq!(status(Some("guess!")), 401);
+        assert_eq!(status(Some("secret")), 200);
+    }
 
     fn ui() -> Ui {
         Ui {
             port: 7000,
             token: "secret".into(),
+            build: "test".into(),
             trusted: Mutex::new(Some((Instant::now(), false))),
         }
     }

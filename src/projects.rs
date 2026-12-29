@@ -58,6 +58,15 @@ fn forget(home: &Path, dir: &Path) -> Result<bool> {
     Ok(true)
 }
 
+/// The litenv.toml of a folder that is on the list; no other file can be asked for.
+pub fn file_text(home: &Path, dir: &Path) -> Result<String> {
+    if !load(home).iter().any(|p| paths::same(p, dir)) {
+        bail!("{} is not on the project list", dir.display());
+    }
+    let file = dir.join(config::FILE_NAME);
+    fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))
+}
+
 fn describe(home: &Path, sup: &Supervisor, dir: &Path, linked: &[String], trusted: bool) -> Value {
     let folder = dir
         .file_name()

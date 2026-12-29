@@ -51,6 +51,9 @@ pub(crate) fn needed(project: &config::Project) -> Vec<(String, Option<String>)>
     if crate::services::wants_redis(project) {
         out.push((crate::services::REDIS.to_string(), None));
     }
+    if crate::services::wants_meili(project) {
+        out.push((crate::services::MEILI.to_string(), None));
+    }
     out
 }
 

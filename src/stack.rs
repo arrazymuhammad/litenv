@@ -6,7 +6,7 @@
 use crate::error::coded;
 use crate::proc::{self, Supervisor, Svc};
 use crate::web::{self, Server};
-use crate::{config, db, hosts, install, paths, services, share, tls, webconf};
+use crate::{config, db, hosts, install, paths, services, share, tls, watch, webconf};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -212,6 +212,11 @@ fn wait_site_live(domain: &str, stamp: &str, limit: Duration) -> bool {
     }
 }
 
+/// An error as one log line.
+pub(crate) fn one_line(e: &anyhow::Error) -> String {
+    format!("{e:#}").replace(['\r', '\n'], " ")
+}
+
 /// Last `n` lines of a file (reads at most the final 256 KB).
 pub(crate) fn tail_lines(path: &Path, n: usize) -> String {
     let Ok(mut f) = fs::File::open(path) else {
@@ -276,9 +281,11 @@ pub fn site_state(
         .into_iter()
         .chain(services::project_processes(sup, domain)?)
         .collect();
-    let state = if !any {
+    let server = web::running(sup)?.is_some();
+    // Dead while the web server still has the site: it stopped on its own, `down` would have removed it.
+    let state = if !any && (own.is_empty() || !server) {
         "stopped"
-    } else if own.iter().all(|(_, up)| *up) && web::running(sup)?.is_some() {
+    } else if own.iter().all(|(_, up)| *up) && server {
         "running"
     } else {
         "partial"
@@ -358,7 +365,7 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
 
     let workers = match &project.app {
         Some(_) => 0,
-        None => project.php.as_ref().map_or(Ok(4), |p| p.worker_count())?,
+        None => project.php.as_ref().map_or(Ok(1), |p| p.worker_count())?,
     };
     let php = match &project.app {
         Some(_) => None,
@@ -420,6 +427,11 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
     };
     let redis = if services::wants_redis(&project) {
         Some(services::start_redis(&home, &sup)?)
+    } else {
+        None
+    };
+    let meili = if services::wants_meili(&project) {
+        Some(services::start_meili(&home, &sup)?)
     } else {
         None
     };
@@ -535,7 +547,18 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
                 Some(*port),
                 &[("PHP_FCGI_MAX_REQUESTS", "0")],
             );
-            match r {
+            let kept = r.and_then(|s| {
+                sup.keep_alive(
+                    &s.name,
+                    php_cgi,
+                    &args_for(*port),
+                    &dir,
+                    Some(*port),
+                    &[("PHP_FCGI_MAX_REQUESTS", "0")],
+                )?;
+                Ok(s)
+            });
+            match kept {
                 Ok(s) => started.push(s),
                 Err(e) => {
                     stop_all(&sup, &started);
@@ -606,6 +629,10 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
         eprintln!("warning: could not add this project to the list ({e:#})");
     }
     let running = services::start_processes(&sup, &dir, &domain, &processes)?;
+    // The site works without it, so a failure is only said.
+    if let Err(e) = watch::ensure(&sup) {
+        eprintln!("warning: stopped programs will not be restarted ({e:#})");
+    }
     let trusted = leaf.is_ok()
         && tls::load_ca(&home)
             .and_then(|ca| ca.map_or(Ok(false), |ca| tls::is_trusted(&ca.name)))
@@ -652,6 +679,10 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
         "redis": redis.as_ref().map(|(svc, _)| json!({
             "host": "127.0.0.1", "port": services::REDIS_PORT, "pid": svc.pid,
         })),
+        "meilisearch": meili.as_ref().map(|(svc, _)| json!({
+            "url": format!("http://127.0.0.1:{}", services::MEILI_PORT),
+            "pid": svc.pid,
+        })),
         "processes": running.iter().map(|p| json!({
             "name": p.svc.name, "pid": p.svc.pid, "command": p.command, "running": p.running,
             "log": p.log_tail,
@@ -667,7 +698,9 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
             a.command, a.port, a.svc.name
         ),
         (None, Some((version, _))) => format!(
-            "php {version}: {workers} workers on ports {}",
+            "php {version}: {workers} worker{} on port{} {}",
+            if workers == 1 { "" } else { "s" },
+            if workers == 1 { "" } else { "s" },
             ports
                 .iter()
                 .map(u16::to_string)
@@ -693,6 +726,12 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
         human.push_str(&format!(
             "\n  redis: 127.0.0.1:{} (no password)",
             services::REDIS_PORT
+        ));
+    }
+    if meili.is_some() {
+        human.push_str(&format!(
+            "\n  meilisearch: http://127.0.0.1:{} (no master key)",
+            services::MEILI_PORT
         ));
     }
     for p in &running {
@@ -841,7 +880,10 @@ fn drop_dead_sites(sup: &Supervisor, home: &Path, keep: Option<&str>) -> Result<
             continue;
         }
         let workers = project_workers(sup, domain)?;
-        if workers.iter().any(|(_, up)| *up) {
+        // One that has just crashed is about to be started again by the watcher.
+        let watched = sup.running(watch::SERVICE)?.is_some()
+            && workers.iter().any(|(s, _)| sup.kept_alive(&s.name));
+        if watched || workers.iter().any(|(_, up)| *up) {
             continue;
         }
         for (s, _) in workers {
@@ -948,11 +990,15 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
     };
     // The database is shared like the web server: it goes down with the last site.
     if web::site_files(&home).is_empty() {
+        sup.stop(watch::SERVICE, None, grace)?;
         if sup.stop(services::MAILPIT, None, grace)? {
             stopped.push(services::MAILPIT.to_string());
         }
         if services::stop_redis(&sup)? {
             stopped.push(services::REDIS.to_string());
+        }
+        if sup.stop(services::MEILI, None, grace)? {
+            stopped.push(services::MEILI.to_string());
         }
         for engine in db::Engine::ALL {
             if db::stop(&home, &sup, engine)? {

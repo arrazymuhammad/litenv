@@ -109,6 +109,10 @@ fn create_wordpress(dir: &Path) -> Result<String> {
         dir.join("wp-config.php"),
         wp_config(&text, &database, random_key)?,
     )?;
+    // WordPress calls itself (cron, REST checks), which waits forever with a single PHP worker.
+    if let Some(php) = &mut project.php {
+        php.workers = Some(2);
+    }
     config::write_new(&dir.join(config::FILE_NAME), &project)?;
     Ok(database)
 }

@@ -28,6 +28,16 @@ pub struct Supervisor {
     root: PathBuf,
 }
 
+/// How to start a service again, kept beside its record while `watch` should look after it.
+#[derive(Serialize, Deserialize)]
+struct Spec {
+    exe: PathBuf,
+    args: Vec<String>,
+    cwd: PathBuf,
+    port: Option<u16>,
+    envs: Vec<(String, String)>,
+}
+
 /// Only one `litenv` at a time may start or stop services: two at once would pick the same free ports.
 /// Released when the returned file is dropped, also if the process dies. Never take it twice in one
 /// command; the second call would wait for the first.
@@ -177,9 +187,64 @@ impl Supervisor {
         Ok(svc)
     }
 
+    fn spec_path(&self, name: &str) -> PathBuf {
+        self.root.join("run").join(format!("{name}.restart"))
+    }
+
+    /// Lets `watch` start `name` again with these, should it end on its own.
+    pub fn keep_alive(
+        &self,
+        name: &str,
+        exe: &Path,
+        args: &[String],
+        cwd: &Path,
+        port: Option<u16>,
+        envs: &[(&str, &str)],
+    ) -> Result<()> {
+        check_name(name)?;
+        let spec = Spec {
+            exe: exe.to_path_buf(),
+            args: args.to_vec(),
+            cwd: cwd.to_path_buf(),
+            port,
+            envs: envs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        };
+        let path = self.spec_path(name);
+        fs::write(&path, serde_json::to_string(&spec)?)
+            .with_context(|| format!("writing {}", path.display()))
+    }
+
+    pub fn kept_alive(&self, name: &str) -> bool {
+        check_name(name).is_ok() && self.spec_path(name).is_file()
+    }
+
+    pub fn let_go(&self, name: &str) {
+        let _ = fs::remove_file(self.spec_path(name));
+    }
+
+    /// Starts a service that ended, as it was started before.
+    pub fn restart(&self, name: &str) -> Result<Svc> {
+        check_name(name)?;
+        let text =
+            fs::read(self.spec_path(name)).with_context(|| format!("no record of {name}"))?;
+        let spec: Spec = serde_json::from_slice(&text)?;
+        let envs: Vec<(&str, &str)> = spec
+            .envs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        self.start_with_env(name, &spec.exe, &spec.args, &spec.cwd, spec.port, &envs)
+    }
+
     /// Stops `name`. `graceful` (for example `nginx -s quit`) is tried first and given `grace` to work;
     /// whatever is still running after that is terminated. Returns false if it was not running.
     pub fn stop(&self, name: &str, graceful: Option<Command>, grace: Duration) -> Result<bool> {
+        check_name(name)?;
+        // First, so that `watch` does not take the stop for a crash.
+        self.let_go(name);
         let Some(svc) = self.running(name)? else {
             let _ = fs::remove_file(self.state_path(name));
             return Ok(false);
@@ -272,6 +337,19 @@ fn alive(s: &Svc) -> bool {
     runs(s.pid, &s.exe) && created(s.pid).is_some_and(|t| t.abs_diff(s.started) <= START_SLACK)
 }
 
+/// An update renames the running program to `name.exe.old` (or `name.exe.<number>.old`) and puts the
+/// new one in its place. The process is still the same service.
+#[cfg(windows)]
+fn before_update(image: &str) -> &str {
+    let Some(rest) = image.strip_suffix(".old") else {
+        return image;
+    };
+    match rest.rsplit_once('.') {
+        Some((name, number)) if number.chars().all(|c| c.is_ascii_digit()) => name,
+        _ => rest,
+    }
+}
+
 /// Windows reports the real path of a program, also when it was started through a junction, so both
 /// sides are resolved first.
 #[cfg(windows)]
@@ -281,7 +359,7 @@ fn same_file(a: &str, b: &str) -> bool {
         let r = r.strip_prefix(r"\\?\").unwrap_or(&r);
         r.replace('/', "\\").to_lowercase()
     };
-    real(a) == real(b)
+    real(before_update(a)) == real(before_update(b))
 }
 
 /// For a long-running caller that runs `litenv` as a child: keep its own std handles from being
@@ -455,6 +533,30 @@ mod tests {
 
     fn long_ping() -> Vec<String> {
         ["-n", "120", "127.0.0.1"].map(String::from).to_vec()
+    }
+
+    #[test]
+    fn a_program_renamed_by_an_update_is_still_its_service() {
+        let d = tempfile::tempdir().unwrap();
+        let sup = Supervisor::new(d.path());
+        let exe = d.path().join("tool.exe");
+        let ping = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32/PING.EXE");
+        fs::copy(ping, &exe).unwrap();
+        let args = ["-n", "30", "127.0.0.1"].map(String::from);
+        sup.start("a", &exe, &args, d.path(), None).unwrap();
+        for aside in ["tool.exe.old", "tool.exe.41.old"] {
+            let current = sup.running("a").unwrap().expect("running");
+            assert_eq!(current.exe, exe.to_string_lossy());
+            let from = if aside == "tool.exe.old" {
+                "tool.exe"
+            } else {
+                "tool.exe.old"
+            };
+            fs::rename(d.path().join(from), d.path().join(aside)).unwrap();
+            assert!(sup.running("a").unwrap().is_some(), "{aside}");
+        }
+        sup.stop("a", None, Duration::from_secs(2)).unwrap();
+        assert!(sup.running("a").unwrap().is_none());
     }
 
     #[test]

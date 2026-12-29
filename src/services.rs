@@ -1,7 +1,6 @@
 //! What runs next to the web server. `[processes]` are a project's own long-running
-//! commands (queue worker, scheduler, dev server); Mailpit is one shared mail catcher.
-//!
-//! Nothing restarts a process that exits: `litenv ps` shows it, `litenv up` starts it again.
+//! commands (queue worker, scheduler, dev server). Mailpit, Redis and Meilisearch are shared by
+//! every project.
 
 use crate::error::coded;
 use crate::proc::{self, Supervisor, Svc};
@@ -18,6 +17,8 @@ pub const SMTP_PORT: u16 = 1025;
 pub const MAIL_UI_PORT: u16 = 8025;
 pub const REDIS: &str = "redis";
 pub const REDIS_PORT: u16 = 6379;
+pub const MEILI: &str = "meilisearch";
+pub const MEILI_PORT: u16 = 7700;
 
 fn prefix(domain: &str) -> String {
     format!("proc-{domain}-")
@@ -211,14 +212,10 @@ pub fn start_app(
     envs.push(("HOST", "127.0.0.1"));
     // Vite refuses a Host it was not told about.
     envs.push(("__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS", domain));
-    sup.start_with_env(
-        &app_service(domain),
-        &launch.exe,
-        &launch.args,
-        dir,
-        Some(port),
-        &envs,
-    )
+    let name = app_service(domain);
+    let svc = sup.start_with_env(&name, &launch.exe, &launch.args, dir, Some(port), &envs)?;
+    sup.keep_alive(&name, &launch.exe, &launch.args, dir, Some(port), &envs)?;
+    Ok(svc)
 }
 
 /// Stops one service together with everything it started.
@@ -247,6 +244,7 @@ pub fn start_processes(
     for l in &plan.launches {
         let service = format!("{}{}", prefix(domain), l.name);
         let svc = sup.start_with_env(&service, &l.exe, &l.args, dir, None, &envs)?;
+        sup.keep_alive(&service, &l.exe, &l.args, dir, None, &envs)?;
         started.push((svc, l.command.clone()));
     }
     // Long enough to catch a command that fails at once.
@@ -377,6 +375,60 @@ pub fn stop_redis(sup: &Supervisor) -> Result<bool> {
     sup.stop(REDIS, ask, Duration::from_secs(5))
 }
 
+pub fn wants_meili(project: &config::Project) -> bool {
+    project.services.as_ref().is_some_and(|s| s.meilisearch)
+}
+
+/// Meilisearch does not open a database written by another minor version, so each gets its own.
+fn meili_data(home: &Path, version: &str) -> PathBuf {
+    let minor = version.split('.').take(2).collect::<Vec<_>>().join(".");
+    home.join("data").join(MEILI).join(minor)
+}
+
+/// Start Meilisearch unless it is already up. Returns it and whether this call started it.
+pub fn start_meili(home: &Path, sup: &Supervisor) -> Result<(Svc, bool)> {
+    if let Some(svc) = sup.running(MEILI)? {
+        return Ok((svc, false));
+    }
+    let Some(version) = install::installed_newest(MEILI, None)? else {
+        coded!(
+            NOT_INSTALLED,
+            "meilisearch is not installed. Fix: litenv install meilisearch"
+        );
+    };
+    if stack::port_busy(MEILI_PORT) {
+        coded!(
+            PORT_IN_USE,
+            "port {MEILI_PORT} (meilisearch) is already in use; stop what holds it and try again"
+        );
+    }
+    let exe = install::install_dir(MEILI, &version)?.join("meilisearch.exe");
+    let data = meili_data(home, &version);
+    fs::create_dir_all(&data)?;
+    // Its database, dumps and snapshots stay in the working folder.
+    let listen = format!("127.0.0.1:{MEILI_PORT}");
+    let args: Vec<String> = [
+        "--http-addr",
+        &listen,
+        "--db-path",
+        "data.ms",
+        "--env",
+        "development",
+        "--no-analytics",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let svc = sup.start(MEILI, &exe, &args, &data, Some(MEILI_PORT))?;
+    // The first start creates the database.
+    if !proc::wait_port(MEILI_PORT, Duration::from_secs(30)) {
+        let log = stack::tail_lines(&sup.log_path(MEILI), 10);
+        let _ = sup.stop(MEILI, None, Duration::ZERO);
+        bail!("meilisearch did not start. Log:\n{log}");
+    }
+    Ok((svc, true))
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -397,6 +449,13 @@ mod tests {
         for bad in ["a = ''", "a = []", "a = 1", "a = [1]", "'a b' = 'php'"] {
             assert!(parse(&table(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn meilisearch_data_is_kept_per_minor_version() {
+        let home = Path::new("h");
+        assert_eq!(meili_data(home, "1.60.2"), meili_data(home, "1.60.0"));
+        assert_ne!(meili_data(home, "1.60.2"), meili_data(home, "1.61.0"));
     }
 
     #[test]

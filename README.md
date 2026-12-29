@@ -1,10 +1,12 @@
-# LitEnv
+# <img src="assets/logo.svg" width="32" height="32" alt=""> LitEnv
 
 A small local development environment for Windows: PHP sites on `.test` domains with HTTPS, MariaDB and
 PostgreSQL, Node, Python and more, from one command-line program. An alternative to Laragon that is
 driven by a terminal, a page in your browser, or an AI agent.
 
 **Status:** 0.1.0, the first release.
+
+![The dashboard of litenv ui: projects with switches on the left, the litenv.toml of one of them with the state of each line on the right](docs/images/dashboard.png)
 
 ## Install
 
@@ -52,7 +54,7 @@ Open `https://myapp.test`. The first `up` of each project asks for the hosts fil
 `litenv down` stops the project, `litenv down --all` everything.
 
 Prefer buttons? `litenv ui` opens a page in your browser with your projects: start, stop, logs, databases
-and checks. It runs only while that command does; your sites keep running after you close it.
+and checks. It keeps running after you close the terminal; `litenv ui --stop` closes it.
 
 - PHP needs Microsoft's Visual C++ runtime, which most PCs have. `litenv doctor` tells you when it is missing
   and where to get it.
@@ -130,9 +132,23 @@ command = "npm run dev -- --port {port} --strictPort"    # Vite
 ```
 
 The program has to read that port: a Go program does it with `os.Getenv("PORT")`. It keeps running after
-the terminal is closed; `litenv logs app-<domain>` shows its output, `litenv down` stops it. It is not
-restarted when it crashes: run `litenv up` again. Vite is told to accept the domain. `litenv install go`
+the terminal is closed; `litenv logs app-<domain>` shows its output, `litenv down` stops it. If it
+crashes it is started again. Vite is told to accept the domain. `litenv install go`
 or `node`, then `litenv use`, pins a version; otherwise the one on your PATH is used.
+
+## When something stops
+
+PHP, your `[processes]` and your app are started again if they exit on their own, up to 5 times in two
+minutes. `litenv logs watcher` says what happened. After a restart of the PC, run `litenv up` (or use
+`litenv autostart enable`).
+
+A PHP site runs one worker, so it handles one request at a time. That is enough for most development. A
+page that calls its own site, or many slow requests at once, needs more:
+
+```toml
+[php]
+workers = 4
+```
 
 ## Database
 
@@ -175,6 +191,7 @@ queue = "php artisan queue:work"
 [services]
 mailpit = true              # inbox on http://127.0.0.1:8025
 redis = true                # 127.0.0.1:6379, no password (`litenv install redis`)
+meilisearch = true          # http://127.0.0.1:7700, no master key
 ```
 
 `litenv run <command>` runs a command with the project's PHP, Node, Composer and so on in front of PATH.
@@ -213,6 +230,32 @@ Redis has no official Windows build, so `litenv install redis` takes the communi
 for it. PHP for Windows ships without the `redis` extension; in Laravel use Predis instead:
 `composer require predis/predis`, then `REDIS_CLIENT=predis` in `.env`.
 
+## Dashboards
+
+`litenv ui` opens a page in your browser: every project with a switch, and its `litenv.toml` with what
+each line is doing. `litenv tui` is the same inside the terminal, driven with the keyboard. `litenv tray`
+puts an icon next to the clock.
+
+```text
+▙▘ litenv 0.1.0  2 up · 0 failed · 1 off    ● mariadb 3306   ● meilisearch 7700   ● nginx 80
+───────────────────────────────────────────────────────────────────────────────────────
+●  shop      PHP 8.4 · mariadb 12.3   shop.test      │ shop
+●  webapi    app :3100                webapi.test    │ url   http://shop.test
+○  blog      PHP 8.4                  blog.test      │ ● php-shop.test-1 :9000
+                                                     │ ● proc-shop.test-queue
+                                                     │ $ litenv down
+ log: proc-shop.test-queue ────────────────────────────────────────────────────────────
+12:14:52 waiting for jobs
+↑↓ select   s start   x stop   r restart   o open   l next log   q quit
+```
+
+## Meilisearch
+
+`meilisearch = true` starts the community edition on `http://127.0.0.1:7700` in development mode,
+with analytics off and no master key. In Laravel Scout set `MEILISEARCH_HOST=http://127.0.0.1:7700`.
+The download is about 335 MB. Data is kept per minor version (`data\meilisearch\1.60`), so after an
+upgrade to a new minor version the database starts empty: import your records again.
+
 ## For AI agents
 
 Every command is non-interactive and takes `--json`; errors carry a stable `code`, and `litenv schema`
@@ -244,7 +287,8 @@ has an MCP server. Pick it if you want a desktop app; LitEnv is built for a term
 - Windows only.
 - One web server at a time: nginx and Apache sites do not run side by side. No Caddy.
 - Redis is a community build; PHP has no `redis` extension here (use Predis).
-- A crashed service is not restarted; `litenv up` starts it again.
+- Only PHP workers, your app and your `[processes]` are restarted when they crash. For the rest,
+  `litenv up` starts them again.
 - Database accounts have no password. Local development only.
 - The hosts file has no wildcards, so no wildcard subdomains.
 - Firefox HTTPS trust is untested.

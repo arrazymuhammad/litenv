@@ -42,6 +42,31 @@ impl Action {
     }
 }
 
+#[cfg(windows)]
+const ICON: &[u8] = include_bytes!("../assets/litenv.ico");
+
+#[cfg(any(windows, test))]
+/// The image inside an .ico file that fits `want` pixels: the smallest that is as large, else the largest.
+fn icon_image(ico: &[u8], want: i32) -> Option<&[u8]> {
+    let count = usize::from(u16::from_le_bytes(ico.get(4..6)?.try_into().ok()?));
+    let number = |at: usize| -> Option<usize> {
+        Some(u32::from_le_bytes(ico.get(at..at + 4)?.try_into().ok()?) as usize)
+    };
+    let mut images = Vec::new();
+    for i in 0..count {
+        let entry = 6 + 16 * i;
+        // 0 stands for 256.
+        let size = match *ico.get(entry)? {
+            0 => 256,
+            n => i32::from(n),
+        };
+        let (len, at) = (number(entry + 8)?, number(entry + 12)?);
+        images.push((size, ico.get(at..at.checked_add(len)?)?));
+    }
+    images.sort_by_key(|(size, _)| (*size < want, (*size - want).abs()));
+    images.first().map(|(_, image)| *image)
+}
+
 struct Entry {
     label: String,
     url: String,
@@ -51,7 +76,7 @@ struct Entry {
 
 /// What the menu shows of `litenv projects`. `&` marks a shortcut letter in a menu, so it is doubled.
 fn entries(projects: &[Value]) -> Vec<Entry> {
-    projects
+    let mut all: Vec<Entry> = projects
         .iter()
         .filter_map(|p| {
             let name = p["domain"].as_str().or_else(|| p["name"].as_str())?;
@@ -63,7 +88,10 @@ fn entries(projects: &[Value]) -> Vec<Entry> {
                 running: matches!(state, "running" | "partial"),
             })
         })
-        .collect()
+        .collect();
+    // Stable, so names stay in order within each group.
+    all.sort_by_key(|e| !e.running);
+    all
 }
 
 pub fn run(stop: bool, foreground: bool, json_out: bool) -> Result<()> {
@@ -110,13 +138,12 @@ pub fn run(stop: bool, foreground: bool, json_out: bool) -> Result<()> {
 
 #[cfg(windows)]
 mod win {
-    use super::{Action, Entry, entries};
+    use super::{Action, Entry, ICON, entries, icon_image};
     use crate::{paths, projects};
     use anyhow::{Context, Result, bail};
     use std::cell::RefCell;
-    use std::io::{BufRead, BufReader};
     use std::os::windows::process::CommandExt;
-    use std::process::{Child, ChildStdout, Command, Stdio};
+    use std::process::{Command, Stdio};
     use std::time::Duration;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -133,15 +160,13 @@ mod win {
 
     struct State {
         projects: Vec<Entry>,
-        /// The dashboard's server and its address, once it has been asked for.
-        ui: Option<(Child, BufReader<ChildStdout>, String)>,
         /// Explorer's "the taskbar is new" message: the icon has to be added again.
         restarted: u32,
     }
 
     thread_local! {
         static STATE: RefCell<State> = const {
-            RefCell::new(State { projects: Vec::new(), ui: None, restarted: 0 })
+            RefCell::new(State { projects: Vec::new(), restarted: 0 })
         };
     }
 
@@ -193,13 +218,41 @@ mod win {
         data
     }
 
+    /// LitEnv's logo at the size of the notification area; Windows' plain icon if that fails.
+    fn logo() -> HICON {
+        // SAFETY: asks Windows for a number.
+        let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
+        let loaded = icon_image(ICON, size).map_or(std::ptr::null_mut(), |image| {
+            // SAFETY: `image` is one whole image of the .ico and lives as long as the program.
+            unsafe {
+                CreateIconFromResourceEx(
+                    image.as_ptr(),
+                    image.len() as u32,
+                    1,
+                    0x0003_0000,
+                    size,
+                    size,
+                    LR_DEFAULTCOLOR,
+                )
+            }
+        });
+        if !loaded.is_null() {
+            return loaded;
+        }
+        // SAFETY: a stock icon of Windows.
+        unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) }
+    }
+
     fn add_icon(hwnd: HWND) -> bool {
         let mut data = icon_data(hwnd);
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = WM_TRAY;
-        // SAFETY: a stock icon of Windows.
-        data.hIcon = unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) };
-        for (slot, c) in data.szTip.iter_mut().zip(wide("LitEnv")) {
+        data.hIcon = logo();
+        for (slot, c) in data
+            .szTip
+            .iter_mut()
+            .zip(wide(concat!("LitEnv ", env!("CARGO_PKG_VERSION"))))
+        {
             *slot = c;
         }
         // SAFETY: `data` is initialised.
@@ -274,11 +327,6 @@ mod win {
                     Shell_NotifyIconW(NIM_DELETE, &data);
                     PostQuitMessage(0);
                 }
-                STATE.with_borrow_mut(|s| {
-                    if let Some((mut child, _, _)) = s.ui.take() {
-                        let _ = child.kill();
-                    }
-                });
             }
             _ if msg != 0 && msg == STATE.with_borrow(|s| s.restarted) => {
                 add_icon(hwnd);
@@ -312,6 +360,10 @@ mod win {
         // SAFETY: menus are created, shown and destroyed here; the handles do not leave.
         let chosen = unsafe {
             let menu = CreatePopupMenu();
+            // A heading, not a command.
+            let title = wide(concat!("LitEnv ", env!("CARGO_PKG_VERSION")));
+            AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, title.as_ptr());
+            separator(menu);
             item(menu, Action::Dashboard, "Open dashboard", true);
             separator(menu);
             for (i, p) in list.iter().enumerate() {
@@ -404,32 +456,18 @@ mod win {
         });
     }
 
-    /// The dashboard is `litenv ui`, started once and kept while the icon lives.
-    fn dashboard(state: &mut State) -> Result<String> {
-        if let Some((child, _, url)) = &mut state.ui
-            && child.try_wait()?.is_none()
-        {
-            return Ok(url.clone());
-        }
-        let mut child = Command::new(std::env::current_exe()?)
+    /// `litenv ui` starts the dashboard if it is not running and says where it is. It stays on when
+    /// this icon is closed.
+    fn dashboard() -> Result<String> {
+        let out = Command::new(std::env::current_exe()?)
             .args(["ui", "--no-open", "--json"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)
-            .spawn()?;
-        let mut out = BufReader::new(child.stdout.take().context("no output")?);
-        let mut line = String::new();
-        out.read_line(&mut line)?;
-        let url = serde_json::from_str::<serde_json::Value>(&line)
+            .output()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        serde_json::from_str::<serde_json::Value>(&text)
             .ok()
-            .and_then(|v| v["url"].as_str().map(String::from));
-        let Some(url) = url else {
-            let _ = child.kill();
-            bail!("the dashboard did not start: {line}");
-        };
-        state.ui = Some((child, out, url.clone()));
-        Ok(url)
+            .and_then(|v| v["url"].as_str().map(String::from))
+            .with_context(|| format!("the dashboard did not start: {text}"))
     }
 
     fn act(hwnd: HWND, action: Action) {
@@ -437,7 +475,7 @@ mod win {
             STATE.with_borrow(|s| s.projects.get(i).map(|p| (p.url.clone(), p.path.clone())))
         };
         match action {
-            Action::Dashboard => match STATE.with_borrow_mut(dashboard) {
+            Action::Dashboard => match dashboard() {
                 Ok(url) => open(&url),
                 Err(e) => complain(&format!("{e:#}")),
             },
@@ -468,6 +506,17 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_logo_has_an_image_for_every_tray_size() {
+        let ico = include_bytes!("../assets/litenv.ico");
+        // A 40-byte bitmap header starts each image; its second number is the width.
+        for (want, got) in [(16, 16), (20, 20), (28, 32), (96, 64)] {
+            let image = icon_image(ico, want).unwrap();
+            assert_eq!(image[4], got, "for {want}");
+        }
+        assert!(icon_image(&ico[..20], 16).is_none());
+    }
 
     #[test]
     fn every_menu_item_has_its_own_number() {

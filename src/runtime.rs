@@ -95,8 +95,20 @@ pub(crate) fn available() -> Result<Runtime> {
     let mut php = None;
     let mut composer = None;
     for tool in [
-        "php", "node", "composer", "python", "go", "bun", "deno", "java", "git", "mariadb",
-        "mysql", "postgres", "redis",
+        "php",
+        "node",
+        "composer",
+        "python",
+        "go",
+        "bun",
+        "deno",
+        "java",
+        "git",
+        "mariadb",
+        "mysql",
+        "postgres",
+        "redis",
+        "meilisearch",
     ] {
         // MariaDB and MySQL both ship a `mysql` command; only the project's own goes on PATH.
         let engine = project

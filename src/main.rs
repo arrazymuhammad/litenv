@@ -25,7 +25,9 @@ mod stack;
 mod system;
 mod tls;
 mod tray;
+mod tui;
 mod ui;
+mod watch;
 mod web;
 mod webconf;
 
@@ -192,6 +194,12 @@ enum Command {
     },
     /// Open LitEnv in the browser: projects, logs, databases and checks
     Ui {
+        /// Close it
+        #[arg(long)]
+        stop: bool,
+        /// Serve from this process
+        #[arg(long, hide = true)]
+        foreground: bool,
         /// Default: any free port
         #[arg(long, default_value_t = 0)]
         port: u16,
@@ -201,6 +209,8 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// The dashboard inside this terminal (for people; scripts use `projects --json`)
+    Tui,
     /// Put an icon next to the clock with a menu for your sites
     Tray {
         /// Close the icon
@@ -314,6 +324,9 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Internal: restarts programs that stop on their own; `up` starts it, `down` ends it
+    #[command(hide = true)]
+    Watch,
     /// Internal: elevated hosts-file edit started by link/unlink after the UAC prompt
     #[command(hide = true)]
     HostsApply {
@@ -446,15 +459,18 @@ fn run(cli: Cli) -> Result<()> {
         Command::SelfUpdate { check, json } => selfupdate::run(check, json),
         Command::Schema { command } => schema::run(&command),
         Command::Ui {
+            stop,
+            foreground,
             port,
             no_open,
             json,
-        } => ui::run(port, !no_open, json),
+        } => ui::run(port, !no_open, stop, foreground, json),
         Command::Tray {
             stop,
             foreground,
             json,
         } => tray::run(stop, foreground, json),
+        Command::Tui => tui::run(),
         Command::Projects { action, json } => projects::run(action, json),
         Command::Mcp {
             install,
@@ -476,6 +492,7 @@ fn run(cli: Cli) -> Result<()> {
             lines,
             follow,
         } => stack::logs(name.as_deref(), lines, follow),
+        Command::Watch => watch::run(),
         Command::HostsApply { action, domains } => hosts::apply_elevated(&action, &domains),
     }
 }

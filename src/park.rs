@@ -9,9 +9,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Parked sites start small: twenty of them with the usual 4 workers would be 80 PHP processes.
-const WORKERS: u16 = 2;
-
 struct Site {
     dir: PathBuf,
     /// The litenv.toml to write first, if the folder has none.
@@ -61,10 +58,7 @@ fn scan(folder: &Path) -> Result<(Vec<Site>, Vec<Skip>)> {
             });
             continue;
         } else {
-            let mut p = config::new_project(&dir)?;
-            if let Some(php) = &mut p.php {
-                php.workers = Some(WORKERS);
-            }
+            let p = config::new_project(&dir)?;
             (p.domain.clone(), Some(p))
         };
         if !domains.insert(domain.to_ascii_lowercase()) {
@@ -211,7 +205,7 @@ mod tests {
         let shop = sites.iter().find(|s| s.domain == "shop.test").unwrap();
         let new = shop.new.as_ref().unwrap();
         assert_eq!(new.root, "public");
-        assert_eq!(new.php.as_ref().unwrap().workers, Some(WORKERS));
+        assert_eq!(new.php.as_ref().unwrap().workers, None);
         assert!(
             sites.iter().any(|s| s.new.is_none()),
             "own litenv.toml is kept"
