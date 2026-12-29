@@ -2,11 +2,13 @@
 name = "litenv"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 dirs = "7.0.0"
+pem = "4.0.1"
 rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "pem", "ring"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "native-tls"] }
 serde = { version = "1.0.230", features = ["derive"] }

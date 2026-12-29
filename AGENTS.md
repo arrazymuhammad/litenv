@@ -11,16 +11,17 @@ It is designed to be driven by both humans and AI agents.
 - Exit codes: `0` ok, `1` error, `2` checks ran but something is wrong (`doctor`).
 - Errors say what to do next (the `fix` field in `doctor`).
 - Per-project config lives in `litenv.toml` (found by walking up from the cwd). Edit the file, then run the command again. `[php]` takes `version`, `workers`, `extensions = ["ldap"]` and `ini = { memory_limit = "1G" }`; `[db]` takes `engine`, `version`, `write_env`; `[tools]` pins other runtimes (`node = "24"`); `[processes] queue = "php artisan queue:work"` runs next to the site (logs: `litenv logs proc-<domain>-<name>`); `[services] mailpit = true` catches mail.
-- Domains must end in `.test` or `.localhost`.
+- Domains must end in `.test` or `.localhost`. A domain serves one project at a time: `up` fails if another running project uses it.
+- Commands that start or stop services wait for each other (one lock per home), so parallel calls are safe but not faster.
 - State lives in `%USERPROFILE%\.litenv` (override with `LITENV_HOME`).
 
 ## Commands (implemented)
 
 | Command | Purpose |
 |---|---|
-| `litenv init [--force]` | write `litenv.toml` for the current folder |
-| `litenv doctor [--json]` | ports 80/443/3306/5432/6379/9000, hosts-file permission, HTTPS CA trust, home dir |
-| `litenv status [--json]` | home, installed tools (`[{"tool","version"}]`), current project |
+| `litenv init [--force]` | write `litenv.toml` for the current folder: domain from the folder name, `root` where `index.php` is, newest installed PHP |
+| `litenv doctor [--json]` | ports 80 and 443, the port of the project's database, hosts-file permission, HTTPS CA trust, home dir |
+| `litenv status [--json]` | home, installed tools (`[{"tool","version"}]`), current project (`project_error` says why a `litenv.toml` cannot be read) |
 | `litenv install --list [--json]` | tools LitEnv can install (php, nginx, node, composer, mariadb, postgres, mailpit, python, go, bun, deno, java, git) |
 | `litenv install <tool> [version] [--dry-run] [--json]` | download from the vendor's official index, verify SHA-256, install to `bin\<tool>\<version>`. Version is a series (`8.3`, `22`, `12.3`) or exact; default is the newest stable/LTS (for php: the version in `litenv.toml`). `--dry-run` prints source and checksum only |
 | `litenv uninstall <tool> <version> [--dry-run] [--json]` | remove an installed version (`8.3` or exact; must match exactly one). The download cache is kept |

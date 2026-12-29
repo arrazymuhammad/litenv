@@ -1,5 +1,6 @@
 //! `litenv import laragon`. Reads a Laragon folder and writes a `litenv.toml` into each project
-//! that has none. Laragon's own files are only read, and without `--apply` nothing is written at all.
+//! that has none. Laragon's own files are only read. Without `--apply` no project is touched; database
+//! dumps (`--databases`) go to the LitEnv home either way.
 
 use crate::{config, paths};
 use anyhow::{Context, Result, bail};
@@ -23,23 +24,6 @@ fn php_series(ini: &str) -> Option<String> {
         }
     }
     None
-}
-
-/// Laragon's auto vhost names a site after its folder; keep that, minus what a domain cannot hold.
-fn domain_for(folder: &str) -> Option<String> {
-    let label: String = folder
-        .to_ascii_lowercase()
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '.' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let label = label.trim_matches(['-', '.']);
-    (!label.is_empty()).then(|| format!("{label}.test"))
 }
 
 fn uses_mysql(env: &str) -> bool {
@@ -69,14 +53,11 @@ fn inspect(dir: PathBuf, name: String, php: &str) -> Found {
     if dir.join(config::FILE_NAME).exists() {
         return skip(dir, name, "has a litenv.toml already");
     }
-    let root = if dir.join("public").join("index.php").is_file() {
-        "public"
-    } else if dir.join("index.php").is_file() {
-        "."
-    } else {
+    let Some(root) = config::root_for(&dir) else {
         return skip(dir, name, "no index.php or public/index.php");
     };
-    let Some(domain) = domain_for(&name) else {
+    // Laragon's auto vhost names a site after its folder; keep that.
+    let Some(domain) = config::domain_for(&name) else {
         return skip(dir, name, "the folder name cannot become a domain");
     };
     let project = domain.trim_end_matches(".test");
@@ -253,7 +234,7 @@ pub fn laragon(o: Options, json_out: bool) -> Result<()> {
         );
     }
     if !o.apply {
-        println!("\nnothing was written; run again with --apply");
+        println!("\nno litenv.toml was written; run again with --apply");
     }
     Ok(())
 }
@@ -263,13 +244,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_the_php_version_and_makes_domains() {
+    fn reads_the_php_version_and_the_database() {
         let ini =
             "[apache]\nVersion=httpd-2.4\n[php]\nUpgrade=1\nVersion=php-8.3.16-Win32-vs16-x64\n";
         assert_eq!(php_series(ini).as_deref(), Some("8.3"));
         assert_eq!(php_series("[php]\nVersion=php-x\n"), None);
-        assert_eq!(domain_for("My_App.v1").as_deref(), Some("my-app.v1.test"));
-        assert_eq!(domain_for("__"), None);
         assert!(uses_mysql("A=1\r\nDB_CONNECTION=mysql\r\n"));
         assert!(!uses_mysql("DB_CONNECTION=sqlite\n# DB_CONNECTION=mysql"));
     }

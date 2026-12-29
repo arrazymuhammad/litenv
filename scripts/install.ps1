@@ -7,6 +7,8 @@ param(
     [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
+# A relative folder would end up on PATH as it is and only work from here.
+$Destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
 $exe = Join-Path $Destination 'litenv.exe'
 
 # Read and write the raw value, so entries like %USERPROFILE%\bin stay unexpanded.
@@ -20,6 +22,9 @@ function Set-LitEnvPath([bool]$Add) {
         if ($new -ne $old) {
             $kind = if ($old) { $key.GetValueKind('Path') } else { 'ExpandString' }
             $key.SetValue('Path', $new, $kind)
+            # Tells Explorer to reload the environment; without it new terminals keep the old PATH until
+            # the next login. Removing a variable that does not exist does nothing else.
+            [Environment]::SetEnvironmentVariable('LITENV_REFRESH', $null, 'User')
             'Updated your PATH. Open a new terminal.'
         }
     } finally { $key.Close() }

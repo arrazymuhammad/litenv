@@ -261,6 +261,14 @@ enum Probe {
     Plain,
 }
 
+/// Where a download is collected. One per process: two installs of the same tool would otherwise write
+/// into one file, possibly after the other one has checked its hash.
+fn part_file(archive: &Path) -> PathBuf {
+    let mut name = archive.as_os_str().to_owned();
+    name.push(format!(".{}.part", std::process::id()));
+    name.into()
+}
+
 /// Ensure `archive` exists with the expected hash. Returns bytes downloaded (0 on cache hit).
 fn fetch_verified(client: &Client, r: &Resolved, archive: &Path) -> Result<u64> {
     if archive.is_file() && sha256_file(archive).is_ok_and(|h| h == r.sha256) {
@@ -268,7 +276,7 @@ fn fetch_verified(client: &Client, r: &Resolved, archive: &Path) -> Result<u64> 
         return Ok(0);
     }
     fs::create_dir_all(archive.parent().context("cache path")?)?;
-    let part = archive.with_extension("part");
+    let part = part_file(archive);
     let label = format!("{} {}", r.tool, r.version);
     let got = match download(client, &r.urls, &part, r.size, &label) {
         Ok(n) => n,
@@ -795,7 +803,18 @@ mod tests {
         let n = fetch_verified(&c, &resolved(url, sha_of(&data)), &archive).unwrap();
         assert_eq!(n, data.len() as u64);
         assert_eq!(fs::read(&archive).unwrap(), data);
-        assert!(!archive.with_extension("part").exists());
+        assert!(!part_file(&archive).exists());
+    }
+
+    #[test]
+    fn versions_do_not_share_a_download_file() {
+        let part = |name: &str| part_file(Path::new(name));
+        assert_ne!(part("php-8.3.38-aa"), part("php-8.3.40-bb"));
+        let own = part("php-8.3.38-aa");
+        assert!(
+            own.to_string_lossy()
+                .contains(&std::process::id().to_string())
+        );
     }
 
     #[test]
@@ -819,7 +838,7 @@ mod tests {
         let err = fetch_verified(&c, &resolved(url, "0".repeat(64)), &archive).unwrap_err();
         assert!(format!("{err:#}").contains("checksum mismatch"), "{err:#}");
         assert!(!archive.exists());
-        assert!(!archive.with_extension("part").exists());
+        assert!(!part_file(&archive).exists());
     }
 
     #[test]
@@ -831,7 +850,7 @@ mod tests {
         let c = registry::client().unwrap();
         let err = fetch_verified(&c, &resolved(url, sha_of(&data)), &archive).unwrap_err();
         assert!(!archive.exists(), "{err:#}");
-        assert!(!archive.with_extension("part").exists());
+        assert!(!part_file(&archive).exists());
     }
 
     fn fake_install(root: &Path, tool: &str, ver: &str) {

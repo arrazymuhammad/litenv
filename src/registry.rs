@@ -141,6 +141,10 @@ pub(crate) fn get_text(c: &Client, url: &str) -> Result<String> {
         .with_context(|| format!("GET {url}"))?
         .error_for_status()
         .with_context(|| format!("GET {url}"))?;
+    // This text supplies the checksums, so nobody on the way may have been able to change it.
+    if resp.url().scheme() != "https" {
+        bail!("{url} redirects to {}, which is not https", resp.url());
+    }
     resp.text().with_context(|| format!("reading {url}"))
 }
 
@@ -595,6 +599,21 @@ mod tests {
         assert!(matches_req("22.24.0", "22.24.0"));
         assert!(!matches_req("22.24.0", "22.2"));
         assert!(!matches_req("122.1.0", "22"));
+    }
+
+    #[test]
+    fn checksums_are_never_read_over_plain_http() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/sums", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut s = l.accept().unwrap().0;
+            let _ = s.read(&mut [0; 2048]);
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        });
+        let e = get_text(&client().unwrap(), &url).unwrap_err();
+        assert!(format!("{e:#}").contains("not https"), "{e:#}");
     }
 
     #[test]

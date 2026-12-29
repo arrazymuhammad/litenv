@@ -124,6 +124,13 @@
       "type": "null"
      }
     ]
+   },
+   "project_error": {
+    "type": [
+     "string",
+     "null"
+    ],
+    "description": "why litenv.toml could not be read"
    }
   },
   "required": [
@@ -131,7 +138,8 @@
    "home",
    "home_exists",
    "installed",
-   "project"
+   "project",
+   "project_error"
   ]
  },
  "install --list": {

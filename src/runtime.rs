@@ -40,26 +40,32 @@ fn pinned<'a>(project: Option<&'a config::Project>, tool: &str) -> Option<&'a st
     }
 }
 
-/// `composer` is a .phar; this gives it a command name that uses the project's PHP.
-fn composer_shim(home: &Path, php: &Path, phar: &Path) -> Result<PathBuf> {
-    let (php, phar) = (php.display().to_string(), phar.display().to_string());
-    if [&php, &phar].iter().any(|s| s.contains(['"', '%', '\n'])) {
-        bail!("cannot write a composer launcher for a path containing \" or %");
-    }
-    let dir = home.join("shims");
+/// `composer` is a .phar; this gives it a command name that uses the project's PHP. One folder per pair
+/// of versions, because a shell set up with `litenv env` keeps using it while other projects run. Paths
+/// are relative to the launcher: cmd reads .bat files in the local code page, so a user name like José
+/// written into it would not survive.
+fn composer_shim(home: &Path, php: &str, composer: &str) -> Result<PathBuf> {
+    let dir = home
+        .join("shims")
+        .join(format!("php-{php}-composer-{composer}"));
     fs::create_dir_all(&dir)?;
+    let (exe, phar) = (
+        format!("../../bin/php/{php}/php.exe"),
+        format!("../../bin/composer/{composer}/composer.phar"),
+    );
+    let win = |p: &str| p.replace('/', "\\");
     fs::write(
         dir.join("composer.bat"),
-        format!("@echo off\r\n\"{php}\" \"{phar}\" %*\r\n"),
+        format!(
+            "@echo off\r\n\"%~dp0{}\" \"%~dp0{}\" %*\r\n",
+            win(&exe),
+            win(&phar)
+        ),
     )?;
     // Git Bash does not run .bat files by bare name.
     fs::write(
         dir.join("composer"),
-        format!(
-            "#!/bin/sh\nexec \"{}\" \"{}\" \"$@\"\n",
-            php.replace('\\', "/"),
-            phar.replace('\\', "/")
-        ),
+        format!("#!/bin/sh\nd=$(dirname \"$0\")\nexec \"$d/{exe}\" \"$d/{phar}\" \"$@\"\n"),
     )?;
     Ok(dir)
 }
@@ -74,8 +80,8 @@ pub fn resolve() -> Result<Runtime> {
         env: Vec::new(),
         tools: Vec::new(),
     };
-    let mut php_exe = None;
-    let mut phar = None;
+    let mut php = None;
+    let mut composer = None;
     for tool in [
         "php", "node", "composer", "python", "go", "bun", "deno", "java", "git", "mariadb",
         "postgres",
@@ -97,10 +103,10 @@ pub fn resolve() -> Result<Runtime> {
                 if let Some(conf) = ini.parent() {
                     rt.env.push(("PHPRC".into(), conf.display().to_string()));
                 }
-                php_exe = Some(dir.join("php.exe"));
+                php = Some(version.clone());
                 rt.path.push(dir);
             }
-            "composer" => phar = Some(dir.join("composer.phar")),
+            "composer" => composer = Some(version.clone()),
             "java" => {
                 rt.env.push(("JAVA_HOME".into(), dir.display().to_string()));
                 rt.path.push(program_dir(tool, &dir));
@@ -114,8 +120,8 @@ pub fn resolve() -> Result<Runtime> {
         }
         rt.tools.push((tool, version));
     }
-    if let (Some(php), Some(phar)) = (php_exe, phar) {
-        rt.path.push(composer_shim(&home, &php, &phar)?);
+    if let (Some(php), Some(composer)) = (php, composer) {
+        rt.path.push(composer_shim(&home, &php, &composer)?);
     }
     if rt.tools.is_empty() {
         coded!(
@@ -135,17 +141,29 @@ pub(crate) fn joined_path(front: &[PathBuf]) -> Result<OsString> {
     std::env::join_paths(all).context("a runtime folder cannot be put on PATH")
 }
 
-/// Find `name` the way a shell would: `CreateProcess` alone does not find `npm.cmd` for `npm`.
-pub(crate) fn find_program(name: &str, path: &OsString) -> Option<PathBuf> {
+/// Find `name` the way a shell would: `CreateProcess` alone does not find `npm.cmd` for `npm`. A name
+/// with a folder in it (`vendor/bin/pint`) is looked up from `base`, not on PATH.
+pub(crate) fn find_program(name: &str, path: &OsString, base: &Path) -> Option<PathBuf> {
     let given = Path::new(name);
-    if given.components().count() > 1 {
-        return Some(given.to_path_buf());
-    }
+    // Composer and npm put a Unix script without extension next to the .bat or .cmd, so that comes last.
+    // `python3.13` has an "extension" too, so the others are still tried after the exact name.
     let exts: &[&str] = if given.extension().is_some() {
-        &[""]
+        &["", ".exe", ".cmd", ".bat", ".com"]
     } else {
         &[".exe", ".cmd", ".bat", ".com"]
     };
+    if given.components().count() > 1 {
+        let full: PathBuf = base.join(given).components().collect();
+        return exts
+            .iter()
+            .chain(&[""])
+            .map(|e| {
+                let mut p = full.clone().into_os_string();
+                p.push(e);
+                PathBuf::from(p)
+            })
+            .find(|p| p.is_file());
+    }
     std::env::split_paths(path)
         .flat_map(|d| exts.iter().map(move |e| d.join(format!("{name}{e}"))))
         .find(|p| p.is_file())
@@ -156,15 +174,16 @@ pub fn run(command: &[String]) -> Result<()> {
     let (name, args) = command.split_first().context("give a command to run")?;
     let rt = resolve()?;
     let path = joined_path(&rt.path)?;
-    let mut program = find_program(name, &path);
+    let cwd = std::env::current_dir()?;
+    let mut program = find_program(name, &path, &cwd);
     if program.is_none() && matches!(name.as_str(), "pnpm" | "yarn") {
         // Node ships corepack up to 24; `enable` adds the pnpm and yarn launchers next to node.
-        if let Some(corepack) = find_program("corepack", &path) {
+        if let Some(corepack) = find_program("corepack", &path, &cwd) {
             Command::new(corepack)
                 .arg("enable")
                 .env("PATH", &path)
                 .status()?;
-            program = find_program(name, &path);
+            program = find_program(name, &path, &cwd);
         }
     }
     let program = program.with_context(|| {
@@ -277,11 +296,43 @@ mod tests {
     }
 
     #[test]
+    fn composer_launchers_of_two_php_versions_coexist() {
+        let home = tempfile::Builder::new().prefix("José-").tempdir().unwrap();
+        let a = composer_shim(home.path(), "8.3.38", "2.11.4").unwrap();
+        let b = composer_shim(home.path(), "8.4.29", "2.11.4").unwrap();
+        assert_ne!(a, b);
+        for (dir, php) in [(&a, "8.3.38"), (&b, "8.4.29")] {
+            for file in ["composer.bat", "composer"] {
+                let text = fs::read_to_string(dir.join(file)).unwrap();
+                assert!(text.contains(php) && text.is_ascii(), "{text}");
+            }
+        }
+    }
+
+    #[test]
     fn programs_are_found_with_windows_extensions() {
         let d = tempfile::tempdir().unwrap();
         fs::write(d.path().join("npm.cmd"), "").unwrap();
         let path = OsString::from(d.path());
-        assert_eq!(find_program("npm", &path), Some(d.path().join("npm.cmd")));
-        assert_eq!(find_program("yarn", &path), None);
+        let find = |name: &str| find_program(name, &path, d.path());
+        assert_eq!(find("npm"), Some(d.path().join("npm.cmd")));
+        assert_eq!(find("yarn"), None);
+        fs::write(d.path().join("python3.13.exe"), "").unwrap();
+        assert_eq!(find("python3.13"), Some(d.path().join("python3.13.exe")));
+    }
+
+    #[test]
+    fn a_program_in_the_project_is_found_from_the_project_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("vendor").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        for f in ["pint", "pint.bat", "only-sh"] {
+            fs::write(bin.join(f), "").unwrap();
+        }
+        let find = |name: &str| find_program(name, &OsString::new(), d.path());
+        assert_eq!(find("vendor/bin/pint"), Some(bin.join("pint.bat")));
+        assert_eq!(find("./vendor/bin/pint.bat"), Some(bin.join("pint.bat")));
+        assert_eq!(find("vendor/bin/only-sh"), Some(bin.join("only-sh")));
+        assert_eq!(find("vendor/bin/nope"), None);
     }
 }

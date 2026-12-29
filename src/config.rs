@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const FILE_NAME: &str = "litenv.toml";
+/// Written by `init` when no PHP is installed yet.
+const DEFAULT_PHP: &str = "8.4";
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Project {
@@ -110,7 +112,43 @@ pub fn check_domain(domain: &str) -> Result<()> {
     if domain.starts_with(['.', '-']) || !domain.chars().all(label_ok) {
         bail!("domain '{domain}' may only contain letters, digits, '-' and '.'");
     }
+    if domain
+        .split('.')
+        .any(|l| l.is_empty() || l.len() > 63 || l.starts_with('-') || l.ends_with('-'))
+    {
+        bail!(
+            "domain '{domain}': each part between dots needs 1 to 63 characters and no '-' at its ends"
+        );
+    }
     Ok(())
+}
+
+/// The `.test` domain for a folder name, minus what a domain cannot hold. `None` if nothing is left.
+pub fn domain_for(folder: &str) -> Option<String> {
+    let clean: String = folder
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let labels: Vec<&str> = clean
+        .split('.')
+        .map(|l| l[..l.len().min(63)].trim_matches('-'))
+        .filter(|l| !l.is_empty())
+        .collect();
+    (!labels.is_empty()).then(|| format!("{}.test", labels.join(".")))
+}
+
+/// Where the site's entry point is: `public` (Laravel, Symfony) or the project folder itself.
+pub fn root_for(dir: &Path) -> Option<&'static str> {
+    ["public", "."]
+        .into_iter()
+        .find(|r| dir.join(r).join("index.php").is_file())
 }
 
 pub fn load_current() -> Result<Project> {
@@ -132,16 +170,21 @@ pub fn init(force: bool) -> Result<()> {
             target.display()
         );
     }
-    let name = cwd
+    let domain = cwd
         .file_name()
-        .map(|n| n.to_string_lossy().to_lowercase().replace([' ', '_'], "-"))
-        .unwrap_or_else(|| "app".into());
+        .and_then(|n| domain_for(&n.to_string_lossy()))
+        .unwrap_or_else(|| "app.test".into());
+    // The PHP that is already here, so that `up` works right after `init`.
+    let php = crate::install::installed_newest("php", None)?
+        .map(|v| v.split('.').take(2).collect::<Vec<_>>().join("."))
+        .unwrap_or_else(|| DEFAULT_PHP.into());
+    let root = root_for(&cwd);
     let project = Project {
-        domain: format!("{name}.test"),
-        name,
-        root: default_root(),
+        name: domain.trim_end_matches(".test").to_string(),
+        domain,
+        root: root.map_or_else(default_root, String::from),
         php: Some(PhpCfg {
-            version: "8.3".into(),
+            version: php.clone(),
             workers: None,
             extensions: Vec::new(),
             ini: Default::default(),
@@ -152,7 +195,18 @@ pub fn init(force: bool) -> Result<()> {
         services: None,
     };
     std::fs::write(&target, toml::to_string_pretty(&project)?)?;
-    println!("created {}", target.display());
+    println!(
+        "created {}\n  http://{} serves \"{}\" with PHP {php}",
+        target.display(),
+        project.domain,
+        project.root
+    );
+    if root.is_none() {
+        println!(
+            "  there is no index.php in this folder or in public\\ yet; `root` in {FILE_NAME} says where it will be"
+        );
+    }
+    println!("next: `litenv doctor` shows what is missing, `litenv up` starts the site");
     Ok(())
 }
 
@@ -254,7 +308,12 @@ pub fn status(json: bool) -> Result<()> {
                 .map(move |version| serde_json::json!({ "tool": tool, "version": version }))
         })
         .collect();
-    let project = find_file().and_then(|p| load(&p).ok());
+    // A broken litenv.toml is not the same as none.
+    let (project, problem) = match find_file().map(|p| load(&p)) {
+        None => (None, None),
+        Some(Ok(p)) => (Some(p), None),
+        Some(Err(e)) => (None, Some(format!("{e:#}"))),
+    };
 
     if json {
         println!(
@@ -265,6 +324,7 @@ pub fn status(json: bool) -> Result<()> {
                 "home_exists": home.exists(),
                 "installed": installed,
                 "project": project,
+                "project_error": problem,
             })
         );
     } else {
@@ -296,6 +356,7 @@ pub fn status(json: bool) -> Result<()> {
             }
         );
         match project {
+            _ if problem.is_some() => println!("project:   {}", problem.unwrap_or_default()),
             Some(p) => println!(
                 "project:   {} -> http://{} (root: {})",
                 p.name, p.domain, p.root
@@ -344,6 +405,35 @@ mod tests {
         let p: Project = toml::from_str(&out).unwrap();
         assert_eq!(p.tools.get("node").map(String::as_str), Some("22"));
         assert_eq!(p.php.unwrap().version, "8.2");
+    }
+
+    #[test]
+    fn a_folder_name_becomes_a_domain_that_loads() {
+        for (folder, want) in [
+            ("My_App.v1", "my-app.v1.test"),
+            ("My App (v2)", "my-app--v2.test"),
+            ("a.-b-..c", "a.b.c.test"),
+        ] {
+            let got = domain_for(folder).unwrap();
+            assert_eq!(got, want);
+            check_domain(&got).unwrap();
+        }
+        check_domain(&domain_for(&"x".repeat(200)).unwrap()).unwrap();
+        assert_eq!(domain_for("__"), None);
+        for bad in ["a..test", "a-.test", "x.-a.test", "a b.test", ".test"] {
+            assert!(check_domain(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_root_is_where_index_php_is() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(root_for(d.path()), None);
+        std::fs::write(d.path().join("index.php"), "").unwrap();
+        assert_eq!(root_for(d.path()), Some("."));
+        std::fs::create_dir(d.path().join("public")).unwrap();
+        std::fs::write(d.path().join("public/index.php"), "").unwrap();
+        assert_eq!(root_for(d.path()), Some("public"));
     }
 
     #[test]

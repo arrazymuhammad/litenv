@@ -12,7 +12,7 @@ $name = "litenv-$version-windows-x64"
 $stage = Join-Path $root "dist\$name"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage | Out-Null
-Copy-Item target\release\litenv.exe, README.md, scripts\install.ps1 $stage
+Copy-Item target\release\litenv.exe, README.md, LICENSE, scripts\install.ps1 $stage
 
 $zip = "dist\$name.zip"
 Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force

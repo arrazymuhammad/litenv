@@ -224,7 +224,11 @@ enum Command {
     Schema { command: Vec<String> },
     /// Internal: elevated hosts-file edit started by link/unlink after the UAC prompt
     #[command(hide = true)]
-    HostsApply { action: String, domain: String },
+    HostsApply {
+        action: String,
+        #[arg(required = true)]
+        domains: Vec<String>,
+    },
 }
 
 fn main() {
@@ -342,6 +346,6 @@ fn run(cli: Cli) -> Result<()> {
             lines,
             follow,
         } => stack::logs(name.as_deref(), lines, follow),
-        Command::HostsApply { action, domain } => hosts::apply_elevated(&action, &domain),
+        Command::HostsApply { action, domains } => hosts::apply_elevated(&action, &domains),
     }
 }

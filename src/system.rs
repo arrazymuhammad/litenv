@@ -14,17 +14,33 @@ fn value_name() -> String {
     std::env::var("LITENV_AUTOSTART_NAME").unwrap_or_else(|_| "LitEnv".into())
 }
 
-fn reg(args: &[&str]) -> Result<bool> {
+/// What reg.exe printed, or `None` if it failed.
+fn reg(args: &[&str]) -> Result<Option<String>> {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let out = Command::new(PathBuf::from(root).join("System32").join("reg.exe"))
         .args(args)
         .output()
         .context("running reg.exe")?;
-    Ok(out.status.success())
+    Ok(out
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned()))
 }
 
-fn registered() -> Result<bool> {
-    reg(&["query", RUN_KEY, "/v", &value_name()])
+fn home_arg(home: &Path) -> String {
+    format!("--home \"{}\"", home.display())
+}
+
+/// The login entry in reg.exe's answer starts the projects of `home`. There is one entry per Windows
+/// account, and it may belong to another LitEnv home.
+fn is_for_home(answer: &str, home: &Path) -> bool {
+    let want = home_arg(home).to_lowercase();
+    // reg.exe answers in the console's code page, so other letters do not compare.
+    !want.is_ascii() || answer.to_lowercase().contains(&want)
+}
+
+fn registered(home: &Path) -> Result<bool> {
+    Ok(reg(&["query", RUN_KEY, "/v", &value_name()])?.is_some_and(|a| is_for_home(&a, home)))
 }
 
 fn list_file(home: &Path) -> PathBuf {
@@ -56,11 +72,7 @@ fn project_dir() -> Result<PathBuf> {
 
 /// The command Windows runs at login.
 fn login_command(exe: &Path, home: &Path) -> String {
-    format!(
-        "\"{}\" autostart run --home \"{}\"",
-        exe.display(),
-        home.display()
-    )
+    format!("\"{}\" autostart run {}", exe.display(), home_arg(home))
 }
 
 #[derive(clap::Subcommand)]
@@ -89,12 +101,12 @@ pub fn autostart(action: Autostart, json_out: bool) -> Result<()> {
     match action {
         Autostart::Enable => {
             let dir = project_dir()?;
-            if !list.contains(&dir) {
+            if !list.iter().any(|p| paths::same(p, &dir)) {
                 list.push(dir);
             }
             save(&home, &list)?;
             let command = login_command(&std::env::current_exe()?, &home);
-            if !reg(&[
+            if reg(&[
                 "add",
                 RUN_KEY,
                 "/v",
@@ -104,16 +116,18 @@ pub fn autostart(action: Autostart, json_out: bool) -> Result<()> {
                 "/d",
                 &command,
                 "/f",
-            ])? {
+            ])?
+            .is_none()
+            {
                 bail!("could not write the login entry under {RUN_KEY}");
             }
         }
         Autostart::Disable => {
             let dir = project_dir()?;
-            list.retain(|p| p != &dir);
+            list.retain(|p| !paths::same(p, &dir));
             save(&home, &list)?;
             if list.is_empty() {
-                remove_login_entry()?;
+                remove_login_entry(&home)?;
             }
         }
         Autostart::Status => {}
@@ -135,7 +149,7 @@ pub fn autostart(action: Autostart, json_out: bool) -> Result<()> {
             return Ok(());
         }
     }
-    let on = registered()?;
+    let on = registered(&home)?;
     if json_out {
         println!(
             "{}",
@@ -155,8 +169,8 @@ pub fn autostart(action: Autostart, json_out: bool) -> Result<()> {
     Ok(())
 }
 
-fn remove_login_entry() -> Result<()> {
-    if registered()? && !reg(&["delete", RUN_KEY, "/v", &value_name(), "/f"])? {
+fn remove_login_entry(home: &Path) -> Result<()> {
+    if registered(home)? && reg(&["delete", RUN_KEY, "/v", &value_name(), "/f"])?.is_none() {
         bail!("could not remove the login entry under {RUN_KEY}");
     }
     Ok(())
@@ -164,11 +178,30 @@ fn remove_login_entry() -> Result<()> {
 
 // ---------- purge ----------
 
-/// Removing folders under a mistyped `LITENV_HOME` would be a disaster.
+/// Removing `bin`, `data`, `logs`... under a mistyped `LITENV_HOME` would be a disaster.
 fn check_purge_home(home: &Path, user: &Path) -> Result<()> {
-    if home.parent().is_none() || home.parent() == Some(home) || user.starts_with(home) {
+    // Windows paths ignore case and may go through a junction; `Path` compares neither.
+    let real = |p: &Path| {
+        let p = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        PathBuf::from(
+            p.to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .to_lowercase(),
+        )
+    };
+    let (h, u) = (real(home), real(user));
+    if h.parent().is_none() || u.starts_with(&h) {
         bail!(
             "refusing to purge {}: it is a drive or your profile folder. Check LITENV_HOME",
+            home.display()
+        );
+    }
+    if let Some(sign) = [config::FILE_NAME, ".git", "composer.json", "package.json"]
+        .iter()
+        .find(|f| home.join(f).exists())
+    {
+        bail!(
+            "refusing to purge {}: it holds a project ({sign}). Check LITENV_HOME",
             home.display()
         );
     }
@@ -188,11 +221,11 @@ pub fn purge(yes: bool, data: bool, json_out: bool) -> Result<()> {
         .filter(|p| p.is_dir())
         .collect();
     let domains = hosts::linked_domains()?;
-    let ca_trusted = tls::load_ca(&home)?
-        .map(|ca| tls::is_trusted(&ca))
+    let ca_trusted = tls::ca_name_on_disk(&home)?
+        .map(|name| tls::is_trusted(&name))
         .transpose()?
         .unwrap_or(false);
-    let login = registered()?;
+    let login = registered(&home)?;
     if !yes {
         if json_out {
             println!(
@@ -224,11 +257,9 @@ pub fn purge(yes: bool, data: bool, json_out: bool) -> Result<()> {
     // Order matters: services hold files open, and the CA files are needed to untrust it.
     stack::stop_everything()?;
     if login {
-        remove_login_entry()?;
+        remove_login_entry(&home)?;
     }
-    for d in &domains {
-        hosts::ensure(false, d)?;
-    }
+    hosts::remove_all(&domains)?;
     if ca_trusted {
         tls::remove_trust(&home)?;
     }
@@ -259,6 +290,30 @@ mod tests {
         }
         assert!(check_purge_home(Path::new(r"C:\Users\K\.litenv"), user).is_ok());
         assert!(check_purge_home(Path::new(r"D:\litenv"), user).is_ok());
+        assert!(check_purge_home(Path::new(r"c:\users\k"), user).is_err());
+    }
+
+    #[test]
+    fn purge_refuses_a_project_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let user = Path::new(r"C:\Users\K");
+        assert!(check_purge_home(d.path(), user).is_ok());
+        fs::write(d.path().join("composer.json"), "{}").unwrap();
+        assert!(check_purge_home(d.path(), user).is_err());
+    }
+
+    #[test]
+    fn a_login_entry_of_another_home_is_not_ours() {
+        let answer = format!(
+            "\r\n{RUN_KEY}\r\n    LitEnv    REG_SZ    {}\r\n",
+            login_command(
+                Path::new(r"C:\x\litenv.exe"),
+                Path::new(r"C:\Users\K\.litenv")
+            )
+        );
+        assert!(is_for_home(&answer, Path::new(r"c:\users\k\.litenv")));
+        assert!(!is_for_home(&answer, Path::new(r"D:\scratch")));
+        assert!(!is_for_home(&answer, Path::new(r"C:\Users\K")));
     }
 
     #[test]

@@ -79,6 +79,23 @@ pub fn load_ca(home: &Path) -> Result<Option<Ca>> {
     }))
 }
 
+/// Name of this home's CA, read from the certificate itself: removing trust must also work when the key
+/// is lost. `None` if there is no CA.
+pub fn ca_name_on_disk(home: &Path) -> Result<Option<String>> {
+    let path = ca_dir(home).join("ca.crt");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let cert =
+        pem::parse(fs::read(&path)?).with_context(|| format!("reading {}", path.display()))?;
+    let (der, start) = (cert.contents(), b"LitEnv CA ");
+    let name = der
+        .windows(start.len() + 12)
+        .find(|w| w.starts_with(start) && w[start.len()..].iter().all(u8::is_ascii_hexdigit))
+        .with_context(|| format!("{} is not a LitEnv certificate", path.display()))?;
+    Ok(Some(String::from_utf8_lossy(name).into_owned()))
+}
+
 pub fn ensure_ca(home: &Path) -> Result<Ca> {
     if let Some(ca) = load_ca(home)? {
         return Ok(ca);
@@ -195,14 +212,14 @@ fn restrict_to_user(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn is_trusted(ca: &Ca) -> Result<bool> {
+pub fn is_trusted(name: &str) -> Result<bool> {
     let out = run(
         "certutil.exe",
         &[
             "-store".as_ref(),
             "-user".as_ref(),
             "Root".as_ref(),
-            ca.name.as_ref(),
+            name.as_ref(),
         ],
     )?;
     Ok(out.status.success())
@@ -214,7 +231,7 @@ pub fn is_trusted(ca: &Ca) -> Result<bool> {
 pub fn trust(json: bool) -> Result<()> {
     let home = crate::paths::home()?;
     let ca = ensure_ca(&home)?;
-    let already = is_trusted(&ca)?;
+    let already = is_trusted(&ca.name)?;
     if !already {
         if !json {
             println!("Windows will ask you to confirm adding '{}'.", ca.name);
@@ -228,7 +245,7 @@ pub fn trust(json: bool) -> Result<()> {
                 ca.cert_path.as_os_str(),
             ],
         )?;
-        if !out.status.success() || !is_trusted(&ca)? {
+        if !out.status.success() || !is_trusted(&ca.name)? {
             bail!(
                 "the CA was not added (was the Windows dialog cancelled?). Run `litenv trust` again.\n{}",
                 said(&out)
@@ -250,10 +267,10 @@ pub fn trust(json: bool) -> Result<()> {
 
 /// Remove the CA from the trusted roots if it is there. Returns whether it was.
 pub fn remove_trust(home: &Path) -> Result<bool> {
-    let Some(ca) = load_ca(home)? else {
+    let Some(name) = ca_name_on_disk(home)? else {
         return Ok(false);
     };
-    if !is_trusted(&ca)? {
+    if !is_trusted(&name)? {
         return Ok(false);
     }
     let out = run(
@@ -262,10 +279,10 @@ pub fn remove_trust(home: &Path) -> Result<bool> {
             "-delstore".as_ref(),
             "-user".as_ref(),
             "Root".as_ref(),
-            ca.name.as_ref(),
+            name.as_ref(),
         ],
     )?;
-    if is_trusted(&ca)? {
+    if is_trusted(&name)? {
         bail!(
             "the CA is still trusted (was the Windows dialog cancelled?).\n{}",
             said(&out)
@@ -277,9 +294,9 @@ pub fn remove_trust(home: &Path) -> Result<bool> {
 /// `litenv untrust`: remove the CA from the trusted roots. The files stay, so `trust` reuses the same CA.
 pub fn untrust(json: bool) -> Result<()> {
     let home = crate::paths::home()?;
-    let ca = load_ca(&home)?;
+    let ca = ca_name_on_disk(&home)?;
     let trusted = match &ca {
-        Some(ca) => is_trusted(ca)?,
+        Some(name) => is_trusted(name)?,
         None => false,
     };
     if trusted && !json {
@@ -289,7 +306,7 @@ pub fn untrust(json: bool) -> Result<()> {
     if json {
         println!(
             "{}",
-            serde_json::json!({ "ok": true, "removed": removed, "ca": ca.as_ref().map(|c| &c.name) })
+            serde_json::json!({ "ok": true, "removed": removed, "ca": ca })
         );
     } else if removed {
         println!("removed the LitEnv CA from the trusted roots");
@@ -328,6 +345,10 @@ mod tests {
         let again = ensure_ca(home.path()).unwrap();
         assert_eq!(first.name, again.name);
         assert_eq!(pem, fs::read_to_string(&again.cert_path).unwrap());
+        assert_eq!(
+            ca_name_on_disk(home.path()).unwrap(),
+            Some(again.name.clone())
+        );
 
         let leaf = issue(home.path(), again, "app.test").unwrap();
         assert!(
@@ -353,5 +374,10 @@ mod tests {
         fs::write(webconf::ca_bundle_path(home.path()), "PUBLIC ROOTS\n").unwrap();
         let bundle = fs::read_to_string(php_ca_bundle(home.path()).unwrap().unwrap()).unwrap();
         assert!(bundle.starts_with("PUBLIC ROOTS\n") && bundle.contains(pem.trim()));
+
+        // with the key lost, the name is still known, so the CA can be untrusted
+        fs::remove_file(ca_dir(home.path()).join("ca.key")).unwrap();
+        assert!(load_ca(home.path()).is_err());
+        assert_eq!(ca_name_on_disk(home.path()).unwrap(), Some(first.name));
     }
 }

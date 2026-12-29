@@ -74,22 +74,15 @@ fn tool(name: &str, req: Option<&str>) -> Result<(String, PathBuf)> {
     }
 }
 
-/// `nginx -p <prefix> -c <conf> [-s signal]` for the generated config.
-fn nginx_cmd(exe: &Path, home: &Path, signal: Option<&str>) -> Command {
-    let prefix = webconf::nginx_prefix(home);
-    let mut c = Command::new(exe);
-    c.arg("-p")
-        .arg(&prefix)
-        .arg("-c")
-        .arg(prefix.join("nginx.conf"));
-    if let Some(s) = signal {
-        c.arg("-s").arg(s);
-    }
+/// `nginx -s <signal>` for the generated config.
+fn signal_cmd(exe: &Path, home: &Path, signal: &str) -> Command {
+    let mut c = webconf::nginx_cmd(exe, home);
+    c.args(["-s", signal]);
     c
 }
 
 fn nginx_signal(exe: &Path, home: &Path, signal: &str) -> Result<()> {
-    let out = nginx_cmd(exe, home, Some(signal))
+    let out = signal_cmd(exe, home, signal)
         .output()
         .with_context(|| format!("running {}", exe.display()))?;
     if !out.status.success() {
@@ -155,13 +148,10 @@ fn https_leaf(home: &Path, sup: &Supervisor, domain: &str) -> Result<tls::Leaf, 
     if !domain.ends_with(".test") {
         return Err("the LitEnv CA only covers .test domains".into());
     }
-    // Our running nginx already holds 443 if any site listens on it. Otherwise only a bind test counts:
+    // Our running nginx already holds 443 if its config says so. Otherwise only a bind test counts:
     // a program on 0.0.0.0:443 does not stop us from taking 127.0.0.1:443.
-    let listen = format!("listen 127.0.0.1:{HTTPS_PORT} ssl;");
     let ours = sup.running(NGINX).ok().flatten().is_some()
-        && site_files(&webconf::nginx_prefix(home).join("sites"))
-            .iter()
-            .any(|f| fs::read_to_string(f).is_ok_and(|s| s.contains(&listen)));
+        && webconf::https_port(home) == Some(HTTPS_PORT);
     if !ours && TcpListener::bind(("127.0.0.1", HTTPS_PORT)).is_err() {
         let who = crate::doctor::port_holder(HTTPS_PORT)
             .map_or("another program".to_string(), |(pid, name)| {
@@ -197,7 +187,19 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
             project.root
         );
     }
+    let sites = webconf::nginx_prefix(&home).join("sites");
+    if let Some(other) = taken_by(&sup, &sites, &domain, &dir)? {
+        bail!(
+            "{domain} is already served from {}. Give this project another `domain` in litenv.toml, or run `litenv down` in that folder first",
+            other.display()
+        );
+    }
+    // A config from an earlier run says nothing about the nginx we are about to start.
+    if sup.running(NGINX)?.is_none() {
+        let _ = fs::remove_file(webconf::nginx_prefix(&home).join("nginx.conf"));
+    }
     // nginx only needs port 80 when we have to start it; checked first so the message is ours, not nginx's.
+    clear_orphan_nginx(&home, &sup)?;
     if sup.running(NGINX)?.is_none() && port_busy(HTTP_PORT) {
         let who = crate::doctor::port_holder(HTTP_PORT)
             .map_or("another program".to_string(), |(pid, name)| {
@@ -223,7 +225,7 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
     if let Err(e) = webconf::ensure_ca_bundle(&home) {
         eprintln!("warning: no CA bundle ({e:#}); HTTPS calls made by PHP will fail");
     }
-    let processes = services::parse(&project.processes)?;
+    let processes = services::plan(&dir, &services::parse(&project.processes)?)?;
     // The database goes first: if it cannot start, nothing of this site has been started yet.
     let database = match &project.db {
         Some(d) => db::Engine::from_name(&d.engine)
@@ -260,15 +262,15 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
     // Before php.ini: it lists the CA, which this creates on first use.
     let leaf = https_leaf(&home, &sup, &domain);
     let ini = webconf::write_php_ini(&home, &php_dir, &php_ver, Some(&project))?;
+    drop_dead_sites(&sup, &sites, Some(&domain))?;
 
     // Reuse the pool only if every worker is running and the count is right; otherwise rebuild it.
     let existing = project_workers(&sup, &domain)?;
     // A pool of another PHP version must not survive `litenv use php`.
-    let reuse = !ini.changed
-        && existing.len() == workers
+    let reuse = existing.len() == workers
         && existing
             .iter()
-            .all(|(s, up)| *up && Path::new(&s.exe) == php_cgi);
+            .all(|(s, up)| *up && Path::new(&s.exe) == php_cgi && s.started >= ini.modified);
     let ports: Vec<u16> = if reuse {
         let p: Vec<u16> = existing.iter().filter_map(|(s, _)| s.port).collect();
         if p.len() != workers {
@@ -276,10 +278,12 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
         }
         p
     } else {
+        // Also the ports of crashed workers: the vhost of their site still sends requests there.
+        let own: HashSet<&str> = existing.iter().map(|(s, _)| s.name.as_str()).collect();
         let claimed: HashSet<u16> = sup
             .list()?
             .iter()
-            .filter(|(_, up)| *up)
+            .filter(|(s, up)| *up || !own.contains(s.name.as_str()))
             .filter_map(|(s, _)| s.port)
             .collect();
         free_ports(workers, &claimed)?
@@ -288,6 +292,7 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
     // Config first, validated before anything is started or reloaded.
     let site = webconf::Site {
         domain: &domain,
+        project: &dir,
         docroot: &docroot,
         php_ports: &ports,
         listen_port: HTTP_PORT,
@@ -299,6 +304,9 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
         // A bad vhost left in sites/ would break nginx for every other project.
         let _ = fs::remove_file(vhost);
         return Err(e);
+    }
+    for old in other_domains(&sites, &dir, &domain) {
+        stop_site(&sup, &sites, &old, Duration::from_secs(1))?;
     }
 
     let mut started: Vec<Svc> = Vec::new();
@@ -356,12 +364,7 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
         }
         None => {
             let prefix = webconf::nginx_prefix(&home);
-            let args = vec![
-                "-p".to_string(),
-                prefix.to_string_lossy().into_owned(),
-                "-c".to_string(),
-                prefix.join("nginx.conf").to_string_lossy().into_owned(),
-            ];
+            let args = webconf::NGINX_ARGS.map(String::from);
             let svc = sup.start(NGINX, &nginx_exe, &args, &prefix, Some(HTTP_PORT))?;
             if !proc::wait_port(HTTP_PORT, Duration::from_secs(10)) {
                 let log = tail_lines(&home.join("logs").join("nginx-error.log"), 10);
@@ -393,7 +396,7 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
     let running = services::start_processes(&sup, &dir, &domain, &processes)?;
     let trusted = leaf.is_ok()
         && tls::load_ca(&home)
-            .and_then(|ca| ca.map_or(Ok(false), |ca| tls::is_trusted(&ca)))
+            .and_then(|ca| ca.map_or(Ok(false), |ca| tls::is_trusted(&ca.name)))
             .unwrap_or(false);
     // The https URL is only offered when a browser will accept it.
     let url = format!("{}://{domain}", if trusted { "https" } else { "http" });
@@ -472,6 +475,11 @@ fn stop_all(sup: &Supervisor, svcs: &[Svc]) {
 }
 
 pub fn up(link: bool, json: bool) -> Result<()> {
+    let _lock = proc::lock(&paths::home()?)?;
+    print_up(link, json)
+}
+
+fn print_up(link: bool, json: bool) -> Result<()> {
     let (v, human) = up_impl(link)?;
     println!("{}", if json { v.to_string() } else { human });
     Ok(())
@@ -487,6 +495,84 @@ fn site_files(sites: &Path) -> Vec<PathBuf> {
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "conf"))
         .collect()
+}
+
+/// Domains this project was started under before `domain` in its litenv.toml was changed.
+fn other_domains(sites: &Path, project: &Path, current: &str) -> Vec<String> {
+    site_files(sites)
+        .iter()
+        .filter(|f| webconf::project_of(f).is_some_and(|p| paths::same(&p, project)))
+        .filter_map(|f| Some(f.file_stem()?.to_str()?.to_string()))
+        .filter(|d| !d.eq_ignore_ascii_case(current))
+        .collect()
+}
+
+/// The other project that is serving `domain` right now, if there is one.
+fn taken_by(
+    sup: &Supervisor,
+    sites: &Path,
+    domain: &str,
+    project: &Path,
+) -> Result<Option<PathBuf>> {
+    let owner = webconf::project_of(&sites.join(format!("{domain}.conf")))
+        .filter(|p| !paths::same(p, project) && p.join(config::FILE_NAME).is_file());
+    let up = project_workers(sup, domain)?.iter().any(|(_, up)| *up);
+    Ok(owner.filter(|_| up))
+}
+
+/// Removes the vhosts of sites whose workers are all gone, which is every site after a restart of the PC.
+/// Left in place, such a site would be answered by whichever project gets its old ports, and `down` would
+/// think that it still needs nginx and the database.
+fn drop_dead_sites(sup: &Supervisor, sites: &Path, keep: Option<&str>) -> Result<()> {
+    for file in site_files(sites) {
+        let Some(domain) = file.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if keep.is_some_and(|k| k.eq_ignore_ascii_case(domain)) {
+            continue;
+        }
+        let workers = project_workers(sup, domain)?;
+        if workers.iter().any(|(_, up)| *up) {
+            continue;
+        }
+        for (s, _) in workers {
+            sup.stop(&s.name, None, Duration::ZERO)?;
+        }
+        let _ = fs::remove_file(&file);
+    }
+    Ok(())
+}
+
+/// When nginx's main process is killed, its worker lives on and keeps port 80. Only an nginx that runs
+/// from this home is ended.
+fn clear_orphan_nginx(home: &Path, sup: &Supervisor) -> Result<()> {
+    if sup.running(NGINX)?.is_none()
+        && port_busy(HTTP_PORT)
+        && let Some((pid, _)) = crate::doctor::port_holder(HTTP_PORT)
+        && proc::end_if_from(pid, &home.join("bin").join(NGINX))
+    {
+        eprintln!("ended an nginx worker that was left behind (PID {pid})");
+        // Windows frees the port a moment after the process is gone.
+        for _ in 0..50 {
+            if !port_busy(HTTP_PORT) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    Ok(())
+}
+
+/// Stops the processes and workers of one domain and removes its vhost. Returns what was stopped.
+fn stop_site(sup: &Supervisor, sites: &Path, domain: &str, grace: Duration) -> Result<Vec<String>> {
+    let mut stopped = services::stop_processes(sup, Some(domain))?;
+    for (s, _) in project_workers(sup, domain)? {
+        if sup.stop(&s.name, None, grace)? {
+            stopped.push(s.name);
+        }
+    }
+    let _ = fs::remove_file(sites.join(format!("{domain}.conf")));
+    Ok(stopped)
 }
 
 /// Stops this project's workers and removes its vhost (or everything with `all`). nginx is reloaded, or
@@ -511,16 +597,20 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
         }
     } else {
         let project = config::load_current()?;
-        stopped.extend(services::stop_processes(&sup, Some(&project.domain))?);
-        for (s, _) in project_workers(&sup, &project.domain)? {
-            if sup.stop(&s.name, None, grace)? {
-                stopped.push(s.name);
-            }
+        let file = config::find_file().context("project folder")?;
+        let dir = file.parent().context("project folder")?;
+        for old in other_domains(&sites, dir, &project.domain) {
+            stopped.extend(stop_site(&sup, &sites, &old, grace)?);
         }
-        let _ = fs::remove_file(sites.join(format!("{}.conf", project.domain)));
+        // Another project may be using this domain; its site is not ours to stop.
+        if taken_by(&sup, &sites, &project.domain, dir)?.is_none() {
+            stopped.extend(stop_site(&sup, &sites, &project.domain, grace)?);
+        }
         domain = Some(project.domain);
     }
 
+    drop_dead_sites(&sup, &sites, None)?;
+    clear_orphan_nginx(&home, &sup)?;
     let nginx = match sup.running(NGINX)? {
         None => "not running",
         Some(svc) => {
@@ -528,7 +618,7 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
             if site_files(&sites).is_empty() {
                 sup.stop(
                     NGINX,
-                    Some(nginx_cmd(&exe, &home, Some("quit"))),
+                    Some(signal_cmd(&exe, &home, "quit")),
                     Duration::from_secs(5),
                 )?;
                 stopped.push(NGINX.to_string());
@@ -566,18 +656,21 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
 
 /// `down --all` without printing, for `purge`.
 pub fn stop_everything() -> Result<()> {
+    let _lock = proc::lock(&paths::home()?)?;
     down_impl(true, false).map(|_| ())
 }
 
 pub fn down(all: bool, unlink: bool, json: bool) -> Result<()> {
+    let _lock = proc::lock(&paths::home()?)?;
     let (v, human) = down_impl(all, unlink)?;
     println!("{}", if json { v.to_string() } else { human });
     Ok(())
 }
 
 pub fn restart(link: bool, json: bool) -> Result<()> {
+    let _lock = proc::lock(&paths::home()?)?;
     down_impl(false, false)?;
-    up(link, json)
+    print_up(link, json)
 }
 
 // ---------- ps ----------
@@ -707,6 +800,88 @@ mod tests {
             .map(|(s, _)| s.name)
             .collect();
         assert_eq!(got, ["php-a.test-1", "php-a.test-2"]);
+    }
+
+    #[test]
+    fn a_changed_domain_is_found_by_its_project_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let site = |domain: &str, dir: &str| {
+            let text = format!(
+                "# x\n{}\nserver {{}}\n",
+                webconf::project_line(Path::new(dir))
+            );
+            fs::write(d.path().join(format!("{domain}.conf")), text).unwrap();
+        };
+        site("old.test", r"D:\www\app");
+        site("new.test", r"D:\www\app");
+        site("other.test", r"D:\www\app2");
+        let got = other_domains(d.path(), Path::new(r"D:\www\app"), "new.test");
+        assert_eq!(got, ["old.test"]);
+    }
+
+    /// A home with one saved php worker: alive (this test process) or not.
+    fn worker(home: &Path, domain: &str, up: bool) {
+        let me = std::env::current_exe().unwrap();
+        let sup = Supervisor::new(home);
+        fs::create_dir_all(home.join("run")).unwrap();
+        let s = Svc {
+            name: worker_name(domain, 1),
+            pid: if up { std::process::id() } else { u32::MAX - 1 },
+            exe: me.to_string_lossy().into_owned(),
+            port: Some(9000),
+            started: proc::created(std::process::id()).unwrap(),
+        };
+        fs::write(sup.state_path(&s.name), serde_json::to_string(&s).unwrap()).unwrap();
+    }
+
+    fn vhost(sites: &Path, domain: &str, project: &Path) {
+        fs::create_dir_all(sites).unwrap();
+        fs::write(
+            sites.join(format!("{domain}.conf")),
+            webconf::project_line(project),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn sites_without_workers_are_dropped() {
+        let d = tempfile::tempdir().unwrap();
+        let sites = d.path().join("sites");
+        for (domain, up) in [
+            ("live.test", true),
+            ("dead.test", false),
+            ("me.test", false),
+        ] {
+            worker(d.path(), domain, up);
+            vhost(&sites, domain, d.path());
+        }
+        let sup = Supervisor::new(d.path());
+        drop_dead_sites(&sup, &sites, Some("me.test")).unwrap();
+        let left = |n: &str| sites.join(format!("{n}.conf")).exists();
+        assert!(left("live.test") && left("me.test") && !left("dead.test"));
+        assert!(project_workers(&sup, "dead.test").unwrap().is_empty());
+        assert_eq!(project_workers(&sup, "live.test").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_domain_belongs_to_the_project_that_is_up() {
+        let d = tempfile::tempdir().unwrap();
+        let sites = d.path().join("sites");
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        for p in [&a, &b] {
+            fs::create_dir_all(p).unwrap();
+            fs::write(p.join(config::FILE_NAME), "").unwrap();
+        }
+        vhost(&sites, "x.test", &a);
+        let sup = Supervisor::new(d.path());
+        let taken = |p: &Path| taken_by(&sup, &sites, "x.test", p).unwrap().is_some();
+        assert!(!taken(&b), "a is not running");
+        worker(d.path(), "x.test", true);
+        assert!(taken(&b) && !taken(&a));
+        let shouting = a.to_string_lossy().to_uppercase();
+        assert!(!taken(Path::new(&shouting)));
+        fs::remove_dir_all(&a).unwrap();
+        assert!(!taken(&b), "a was moved or deleted");
     }
 
     #[test]

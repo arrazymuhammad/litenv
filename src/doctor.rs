@@ -15,13 +15,13 @@ struct Check {
     fix: Option<String>,
 }
 
-const PORTS: &[(u16, &str)] = &[
-    (80, "http"),
-    (443, "https"),
-    (3306, "mysql/mariadb"),
-    (5432, "postgres"),
-    (6379, "redis"),
-    (9000, "php-fpm/cgi"),
+/// Port, label, and the `[db] engine` that needs it (none: every site does). Only fixed ports are here:
+/// php-cgi takes any free one.
+const PORTS: &[(u16, &str, Option<&str>)] = &[
+    (80, "http", None),
+    (443, "https", None),
+    (3306, "mysql/mariadb", Some("mariadb")),
+    (5432, "postgres", Some("postgres")),
 ];
 
 /// Tools a project needs: nginx plus everything litenv.toml names that LitEnv installs.
@@ -131,6 +131,8 @@ struct Fix {
 /// not stop other programs, edit the hosts file or touch certificates.
 fn apply_fixes(sup: &Supervisor) -> Vec<Fix> {
     let mut done = Vec::new();
+    // An `up` running at the same time may be starting a service again that looked dead a moment ago.
+    let lock = paths::home().and_then(|h| crate::proc::lock(&h));
     for name in dead_services(sup) {
         let r = sup.stop(&name, None, std::time::Duration::ZERO);
         done.push(Fix {
@@ -142,6 +144,7 @@ fn apply_fixes(sup: &Supervisor) -> Vec<Fix> {
             name,
         });
     }
+    drop(lock);
     let project = config::find_file().and_then(|f| config::load(&f).ok());
     for (tool, version) in project.as_ref().map(needed).unwrap_or_default() {
         match install::ensure(&tool, version.as_deref()) {
@@ -166,8 +169,11 @@ pub fn run(json: bool, fix: bool) -> Result<()> {
     let fixes = if fix { apply_fixes(&sup) } else { Vec::new() };
     let mut checks: Vec<Check> = Vec::new();
 
-    for (port, label) in PORTS {
-        checks.push(check_port(*port, label));
+    let project = config::find_file().and_then(|f| config::load(&f).ok());
+    let engine = project.and_then(|p| p.db).map(|d| d.engine);
+    for (port, label, needs) in PORTS {
+        let used = needs.is_none() || *needs == engine.as_deref();
+        checks.push(check_port(*port, label, used));
     }
     checks.push(check_hosts());
     checks.push(check_https_ca());
@@ -208,7 +214,8 @@ pub fn run(json: bool, fix: bool) -> Result<()> {
     Ok(())
 }
 
-fn check_port(port: u16, label: &str) -> Check {
+/// `used`: this project cannot start while another program holds the port.
+fn check_port(port: u16, label: &str, used: bool) -> Check {
     let name = format!("port {port} ({label})");
     // Our own services are expected to hold their ports; that is not a conflict.
     if let Ok(list) = Supervisor::new(paths::home().unwrap_or_default()).list()
@@ -248,11 +255,21 @@ fn check_port(port: u16, label: &str) -> Check {
                 "nothing to do for LitEnv; stop {proc} if it confuses which site answers"
             )),
         ),
+        (_, holder) if !used => {
+            let who = holder.map_or("another program".into(), |(pid, proc)| {
+                format!("{proc} (PID {pid})")
+            });
+            (
+                true,
+                format!("in use by {who}; only a project with this database needs it"),
+                None,
+            )
+        }
         (_, Some((pid, proc))) => (
             false,
             format!("in use by {proc} (PID {pid})"),
             Some(format!(
-                "stop {proc} (e.g. `taskkill /PID {pid}`) or pick another port"
+                "stop {proc} from the program that started it (Laragon, XAMPP, IIS, a Windows service)"
             )),
         ),
         (false, None) => (
@@ -280,27 +297,29 @@ pub fn port_holder(port: u16) -> Option<(u32, String)> {
         .args(["-ano", "-p", "TCP"])
         .output()
         .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
+    let pid = listener(&String::from_utf8_lossy(&out.stdout), port)?;
+    let t = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&t.stdout);
+    let name = s
+        .trim()
+        .strip_prefix('"')
+        .and_then(|x| x.split('"').next())
+        .map_or("unknown".to_string(), String::from);
+    Some((pid, name))
+}
+
+/// The PID listening on `port` in `netstat -ano` output. The state column is translated on a non-English
+/// Windows ("ABHÖREN"), but only a listener has a remote port of 0.
+fn listener(netstat: &str, port: u16) -> Option<u32> {
     let needle = format!(":{port}");
-    for line in text.lines() {
+    netstat.lines().find_map(|line| {
         let cols: Vec<&str> = line.split_whitespace().collect();
-        if cols.len() >= 5 && cols[3] == "LISTENING" && cols[1].ends_with(&needle) {
-            let pid: u32 = cols[4].parse().ok()?;
-            let t = Command::new("tasklist")
-                .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-                .output()
-                .ok()?;
-            let s = String::from_utf8_lossy(&t.stdout);
-            let name = s
-                .split(',')
-                .next()
-                .map(|x| x.trim().trim_matches('"').to_string())
-                .filter(|x| !x.is_empty() && !x.starts_with("INFO"))
-                .unwrap_or_else(|| "unknown".into());
-            return Some((pid, name));
-        }
-    }
-    None
+        let found = cols.len() >= 5 && cols[1].ends_with(&needle) && cols[2].ends_with(":0");
+        found.then(|| cols.last()?.parse().ok()).flatten()
+    })
 }
 
 fn check_hosts() -> Check {
@@ -340,7 +359,7 @@ fn check_https_ca() -> Check {
     let name = "https CA".to_string();
     let state = paths::home().and_then(|h| match crate::tls::load_ca(&h)? {
         None => Ok(None),
-        Some(ca) => Ok(Some((crate::tls::is_trusted(&ca)?, ca.name))),
+        Some(ca) => Ok(Some((crate::tls::is_trusted(&ca.name)?, ca.name))),
     });
     let (ok, detail, fix) = match state {
         Ok(Some((true, ca))) => (true, format!("'{ca}' is trusted"), None),
@@ -379,5 +398,31 @@ fn check_home() -> Check {
             detail: e.to_string(),
             fix: None,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listeners_are_found_in_any_windows_language() {
+        let t = "\n  Proto  Lokale Adresse  Remoteadresse  Status  PID\n  \
+                 TCP    127.0.0.1:49200  127.0.0.1:80  HERGESTELLT  11\n  \
+                 TCP    127.0.0.1:80  127.0.0.1:49200  HERGESTELLT  4\n  \
+                 TCP    0.0.0.0:80  0.0.0.0:0  ABHÖREN  42\n  \
+                 TCP    0.0.0.0:8080  0.0.0.0:0  LISTENING  43\n";
+        assert_eq!(listener(t, 80), Some(42));
+        assert_eq!(listener(t, 8080), Some(43));
+        assert_eq!(listener(t, 49200), None);
+    }
+
+    #[test]
+    fn a_port_nobody_needs_is_not_a_failure() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        assert!(check_port(port, "x", false).ok);
+        let c = check_port(port, "x", true);
+        assert!(!c.ok && !c.fix.unwrap().contains("taskkill"));
     }
 }

@@ -92,12 +92,21 @@ fn kill_tree(pid: u32) -> Command {
     c
 }
 
+/// A process name holds no '.', so `proc-a.test-b.test-queue` is not one of a.test's.
+fn belongs_to(service: &str, domain: Option<&str>) -> bool {
+    match domain {
+        None => service.starts_with("proc-"),
+        Some(d) => service
+            .strip_prefix(&prefix(d))
+            .is_some_and(|name| !name.contains('.')),
+    }
+}
+
 /// Stops the processes of one project, or of every project with `None`. Returns their names.
 pub fn stop_processes(sup: &Supervisor, domain: Option<&str>) -> Result<Vec<String>> {
-    let want = domain.map_or("proc-".to_string(), prefix);
     let mut stopped = Vec::new();
     for (s, _) in sup.list()? {
-        if !s.name.starts_with(&want) {
+        if !belongs_to(&s.name, domain) {
             continue;
         }
         let tree = sup.running(&s.name)?.map(|r| kill_tree(r.pid));
@@ -116,32 +125,68 @@ pub struct Process {
     pub log_tail: String,
 }
 
+struct Launch {
+    name: String,
+    command: String,
+    exe: PathBuf,
+    args: Vec<String>,
+}
+
+/// The project's processes, with their programs found and ready to start.
+#[derive(Default)]
+pub struct Plan {
+    launches: Vec<Launch>,
+    env: Vec<(String, String)>,
+}
+
+/// Finds every program before anything is started, for the same reason as `parse`.
+pub fn plan(dir: &Path, processes: &[(String, Vec<String>)]) -> Result<Plan> {
+    if processes.is_empty() {
+        return Ok(Plan::default());
+    }
+    let rt = runtime::resolve()?;
+    let path = runtime::joined_path(&rt.path)?;
+    let launches = processes
+        .iter()
+        .map(|(name, command)| {
+            let (first, rest) = command.split_first().context("empty command")?;
+            let program = runtime::find_program(first, &path, dir)
+                .with_context(|| format!("[processes] {name}: '{first}' not found"))?;
+            let (exe, args) = launch(&program, rest)?;
+            Ok(Launch {
+                name: name.clone(),
+                command: command.join(" "),
+                exe,
+                args,
+            })
+        })
+        .collect::<Result<_>>()?;
+    let mut env = vec![("PATH".to_string(), path.to_string_lossy().into_owned())];
+    env.extend(rt.env);
+    Ok(Plan { launches, env })
+}
+
 /// (Re)starts every process of the project, so it runs the current code and settings.
 pub fn start_processes(
     sup: &Supervisor,
     dir: &Path,
     domain: &str,
-    processes: &[(String, Vec<String>)],
+    plan: &Plan,
 ) -> Result<Vec<Process>> {
     stop_processes(sup, Some(domain))?;
-    if processes.is_empty() {
+    if plan.launches.is_empty() {
         return Ok(Vec::new());
     }
-    let rt = runtime::resolve()?;
-    let path = runtime::joined_path(&rt.path)?;
-    let path_text = path.to_string_lossy().into_owned();
-    let mut envs: Vec<(&str, &str)> = vec![("PATH", &path_text)];
-    envs.extend(rt.env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-
+    let envs: Vec<(&str, &str)> = plan
+        .env
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     let mut started = Vec::new();
-    for (name, command) in processes {
-        let (first, rest) = command.split_first().context("empty command")?;
-        let program = runtime::find_program(first, &path)
-            .with_context(|| format!("[processes] {name}: '{first}' not found"))?;
-        let (exe, args) = launch(&program, rest)?;
-        let service = format!("{}{name}", prefix(domain));
-        let svc = sup.start_with_env(&service, &exe, &args, dir, None, &envs)?;
-        started.push((svc, command.join(" ")));
+    for l in &plan.launches {
+        let service = format!("{}{}", prefix(domain), l.name);
+        let svc = sup.start_with_env(&service, &l.exe, &l.args, dir, None, &envs)?;
+        started.push((svc, l.command.clone()));
     }
     // Long enough to catch a command that fails at once.
     std::thread::sleep(Duration::from_millis(700));
@@ -230,6 +275,14 @@ mod tests {
         for bad in ["a = ''", "a = []", "a = 1", "a = [1]", "'a b' = 'php'"] {
             assert!(parse(&table(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_project_only_owns_its_own_processes() {
+        assert!(belongs_to("proc-a.test-queue-2", Some("a.test")));
+        assert!(!belongs_to("proc-a.test-b.test-queue", Some("a.test")));
+        assert!(belongs_to("proc-a.test-b.test-queue", None));
+        assert!(!belongs_to("php-a.test-1", None));
     }
 
     #[test]

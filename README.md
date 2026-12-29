@@ -8,26 +8,45 @@ driven by a terminal or an AI agent instead of a window.
 
 ## Quick start
 
-You need Windows 10 or 11 and, to build, [Rust](https://rustup.rs) with the MSVC Build Tools.
+You need Windows 10 or 11 and, to build, [Rust](https://rustup.rs) with the MSVC Build Tools (C++
+workload). The build takes a minute or two.
 
 ```powershell
 git clone https://github.com/arrazymuhammad/litenv
 cd litenv
 cargo build --release
-$env:Path = "$PWD\target\release;$env:Path"
+$env:Path = "$PWD\target\release;$env:Path"    # this terminal only
 
-litenv install php 8.4
-litenv install nginx
-
-cd C:\code\myapp        # a folder with public\index.php
-litenv init             # writes litenv.toml; set the PHP version in it
-litenv trust            # once: Windows asks to trust the local CA
-litenv up               # Windows asks once to edit the hosts file
+cd C:\code\myapp        # a folder with index.php or public\index.php
+litenv init             # writes litenv.toml: domain, web root, PHP version
+litenv doctor --fix     # downloads what the project needs (PHP and nginx, about 40 MB)
+litenv trust            # once: click Yes to trust the local CA, for https
+litenv up               # click Yes to add myapp.test to the hosts file
 ```
 
-Open `https://myapp.test`. `litenv down` stops everything it started.
+Open `https://myapp.test`. The first `up` of each project asks for the hosts file; later ones do not.
+`litenv down` stops the project, `litenv down --all` everything.
 
-Something else holding port 80 (Laragon, IIS, Apache)? `litenv doctor` names it.
+- To have `litenv` in every terminal, copy the exe there with
+  `Copy-Item scripts\install.ps1 target\release; powershell -ExecutionPolicy Bypass -File target\release\install.ps1`
+  from the repo folder, then open a new terminal.
+- Something else holding port 80 (Laragon, IIS, Apache)? `litenv doctor` names it.
+- Skipped `litenv trust`? The site is on `http://myapp.test`.
+
+### A new Laravel app
+
+```powershell
+litenv install php 8.4
+litenv install composer
+cd C:\code
+litenv run composer create-project laravel/laravel shop    # takes a few minutes
+cd shop
+litenv init
+litenv doctor --fix
+litenv up
+```
+
+Outside a project `litenv run` uses the newest PHP you installed.
 
 ## Database
 
@@ -105,6 +124,8 @@ has an MCP server. Pick it if you want a window; LitEnv is for working from a te
 - Database accounts have no password. Local development only.
 - The hosts file has no wildcards, so no wildcard subdomains.
 - Firefox HTTPS trust is untested.
+- PostgreSQL cannot create its data folder when the path to your user folder has letters outside plain
+  ASCII (`C:\Users\José`). Set `LITENV_HOME` to a plain folder such as `D:\litenv` in that case.
 
 ## Development
 
@@ -115,4 +136,4 @@ powershell -File scripts\package.ps1     # release zip and its SHA-256
 
 ## License
 
-Not chosen yet. Until it is, all rights are reserved.
+[MIT](LICENSE)

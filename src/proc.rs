@@ -2,7 +2,8 @@
 //! `run/<name>.json`, check that it is still the same process, stop it.
 //!
 //! A pid alone is not trusted: Windows reuses pids, so a service counts as alive only if the pid exists,
-//! has not exited, and its executable path is the one we started.
+//! has not exited, runs the executable we started, and was created when we started it. The last part
+//! matters for shared programs: `npm` runs in `cmd.exe`, and so does the user's own terminal.
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -19,12 +20,32 @@ pub struct Svc {
     /// Full path of the executable we started.
     pub exe: String,
     pub port: Option<u16>,
-    /// Unix seconds.
+    /// Creation time of the process, in Unix seconds.
     pub started: u64,
 }
 
 pub struct Supervisor {
     root: PathBuf,
+}
+
+/// Only one `litenv` at a time may start or stop services: two at once would pick the same free ports.
+/// Released when the returned file is dropped, also if the process dies. Never take it twice in one
+/// command; the second call would wait for the first.
+pub fn lock(home: &Path) -> Result<fs::File> {
+    fs::create_dir_all(home)?;
+    let path = home.join(".lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    if file.try_lock().is_err() {
+        eprintln!("waiting for another litenv command to finish...");
+        file.lock()
+            .with_context(|| format!("locking {}", path.display()))?;
+    }
+    Ok(file)
 }
 
 /// A service name becomes a file name, so keep it to a safe charset.
@@ -53,13 +74,12 @@ impl Supervisor {
         self.root.join("logs").join(format!("{name}.log"))
     }
 
-    /// The saved record for `name`, whether or not the process still exists.
+    /// The saved record for `name`, whether or not the process still exists. A damaged record (a power
+    /// cut can leave an empty file) counts as none: it must not block every command.
     pub fn load(&self, name: &str) -> Result<Option<Svc>> {
         check_name(name)?;
-        match fs::read_to_string(self.state_path(name)) {
-            Ok(t) => Ok(Some(
-                serde_json::from_str(&t).with_context(|| format!("reading state of '{name}'"))?,
-            )),
+        match fs::read(self.state_path(name)) {
+            Ok(t) => Ok(serde_json::from_slice(&t).ok()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -67,7 +87,7 @@ impl Supervisor {
 
     /// The record for `name` only if that exact process is still running.
     pub fn running(&self, name: &str) -> Result<Option<Svc>> {
-        Ok(self.load(name)?.filter(|s| alive(s.pid, &s.exe)))
+        Ok(self.load(name)?.filter(alive))
     }
 
     /// Every saved service with whether it is really still running, sorted by name.
@@ -85,7 +105,7 @@ impl Supervisor {
                 continue;
             };
             if let Some(s) = self.load(name)? {
-                let up = alive(s.pid, &s.exe);
+                let up = alive(&s);
                 out.push((s, up));
             }
         }
@@ -142,13 +162,18 @@ impl Supervisor {
             pid: child.id(),
             exe: exe.to_string_lossy().into_owned(),
             port,
-            started: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs()),
+            started: created(child.id()).unwrap_or_else(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs())
+            }),
         };
         // Dropping `child` does not kill it; the service now outlives this process.
         drop(child);
-        fs::write(self.state_path(name), serde_json::to_string_pretty(&svc)?)?;
+        let state = self.state_path(name);
+        let tmp = state.with_extension("json.tmp");
+        fs::write(&tmp, serde_json::to_string_pretty(&svc)?)?;
+        fs::rename(&tmp, &state)?;
         Ok(svc)
     }
 
@@ -165,11 +190,11 @@ impl Supervisor {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
-            wait_until(grace, || !alive(svc.pid, &svc.exe));
+            wait_until(grace, || !alive(&svc));
         }
-        if alive(svc.pid, &svc.exe) {
+        if alive(&svc) {
             terminate(svc.pid)?;
-            if !wait_until(Duration::from_secs(5), || !alive(svc.pid, &svc.exe)) {
+            if !wait_until(Duration::from_secs(5), || !alive(&svc)) {
                 bail!(
                     "{name} (pid {}) did not exit after being terminated",
                     svc.pid
@@ -182,8 +207,50 @@ impl Supervisor {
 }
 
 /// Process `pid` is running the program `exe`.
+#[cfg(windows)]
 pub fn runs(pid: u32, exe: &str) -> bool {
-    alive(pid, exe)
+    sys::image(pid).is_some_and(|path| same_file(&path, exe))
+}
+
+/// Ends `pid` if its program lies in `dir`. For a child that outlived the service that started it.
+#[cfg(windows)]
+pub fn end_if_from(pid: u32, dir: &Path) -> bool {
+    let from_dir = sys::image(pid).is_some_and(|exe| {
+        let real = |p: &Path| p.canonicalize().map(|p| p.to_string_lossy().to_lowercase());
+        match (real(Path::new(&exe)), real(dir)) {
+            (Ok(exe), Ok(dir)) => Path::new(&exe).starts_with(dir),
+            _ => false,
+        }
+    });
+    from_dir
+        && terminate(pid).is_ok()
+        && wait_until(Duration::from_secs(5), || sys::image(pid).is_none())
+}
+
+#[cfg(not(windows))]
+pub fn end_if_from(_pid: u32, _dir: &Path) -> bool {
+    false
+}
+
+/// How far a recorded start may be from the creation time of the process.
+#[cfg(windows)]
+const START_SLACK: u64 = 5;
+
+#[cfg(windows)]
+fn alive(s: &Svc) -> bool {
+    runs(s.pid, &s.exe) && created(s.pid).is_some_and(|t| t.abs_diff(s.started) <= START_SLACK)
+}
+
+/// Windows reports the real path of a program, also when it was started through a junction, so both
+/// sides are resolved first.
+#[cfg(windows)]
+fn same_file(a: &str, b: &str) -> bool {
+    let real = |p: &str| {
+        let r = fs::canonicalize(p).map_or(p.to_string(), |r| r.to_string_lossy().into_owned());
+        let r = r.strip_prefix(r"\\?\").unwrap_or(&r);
+        r.replace('/', "\\").to_lowercase()
+    };
+    real(a) == real(b)
 }
 
 /// For a long-running caller that runs `litenv` as a child: keep its own std handles from being
@@ -219,9 +286,10 @@ pub fn wait_port(port: u16, limit: Duration) -> bool {
 #[cfg(windows)]
 fn detach(cmd: &mut Command) {
     use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    // Its own console, without a window. Not DETACHED_PROCESS: with no console at all, every program the
+    // service starts (npm -> node) opens a console window of its own and writes there, not to our log.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    cmd.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
+    cmd.creation_flags(CREATE_NO_WINDOW);
     sys::stop_inheriting_std_handles();
 }
 
@@ -230,10 +298,10 @@ fn detach(_cmd: &mut Command) {}
 
 #[cfg(windows)]
 mod sys {
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
     use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-        QueryFullProcessImageNameW, TerminateProcess,
+        GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
     };
 
     const STILL_ACTIVE: u32 = 259;
@@ -266,10 +334,9 @@ mod sys {
         if h.is_null() { None } else { Some(h) }
     }
 
-    pub fn alive(pid: u32, exe: &str) -> bool {
-        let Some(h) = open(pid, PROCESS_QUERY_LIMITED_INFORMATION) else {
-            return false;
-        };
+    /// Executable path of `pid`, if it is still running.
+    pub fn image(pid: u32) -> Option<String> {
+        let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
         let mut code = 0u32;
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
@@ -283,14 +350,26 @@ mod sys {
         // SAFETY: closing the handle opened above.
         unsafe { CloseHandle(h) };
         if !ok_code || code != STILL_ACTIVE || !ok_name {
-            return false;
+            return None;
         }
-        let path = String::from_utf16_lossy(&buf[..len as usize]);
-        norm(&path) == norm(exe)
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
     }
 
-    fn norm(p: &str) -> String {
-        p.replace('/', "\\").to_lowercase()
+    /// When `pid` was created, in Unix seconds.
+    pub fn created(pid: u32) -> Option<u64> {
+        let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut made, mut exit, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: `h` is a valid handle we own; the four structs outlive the call.
+        let ok = unsafe { GetProcessTimes(h, &mut made, &mut exit, &mut kernel, &mut user) } != 0;
+        // SAFETY: closing the handle opened above.
+        unsafe { CloseHandle(h) };
+        // 100 ns ticks since 1601.
+        let ticks = (u64::from(made.dwHighDateTime) << 32) | u64::from(made.dwLowDateTime);
+        ok.then(|| (ticks / 10_000_000).saturating_sub(11_644_473_600))
     }
 
     pub fn terminate(pid: u32) -> std::io::Result<()> {
@@ -307,9 +386,7 @@ mod sys {
 }
 
 #[cfg(windows)]
-fn alive(pid: u32, exe: &str) -> bool {
-    sys::alive(pid, exe)
-}
+pub use sys::created;
 
 #[cfg(windows)]
 fn terminate(pid: u32) -> Result<()> {
@@ -317,8 +394,18 @@ fn terminate(pid: u32) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-fn alive(_pid: u32, _exe: &str) -> bool {
+pub fn runs(_pid: u32, _exe: &str) -> bool {
     false
+}
+
+#[cfg(not(windows))]
+fn alive(_svc: &Svc) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+fn created(_pid: u32) -> Option<u64> {
+    None
 }
 
 #[cfg(not(windows))]
@@ -361,7 +448,7 @@ mod tests {
                 .is_some()
         );
         assert!(sv.stop("t-ping", None, Duration::ZERO).unwrap());
-        assert!(!alive(svc.pid, &svc.exe));
+        assert!(!alive(&svc));
         assert!(!sv.state_path("t-ping").exists());
         // stopping something that is not running is not an error
         assert!(!sv.stop("t-ping", None, Duration::ZERO).unwrap());
@@ -373,11 +460,35 @@ mod tests {
         let sv = Supervisor::new(d.path());
         let args = ["-n", "1", "127.0.0.1"].map(String::from).to_vec();
         let svc = sv.start("t-log", &ping(), &args, d.path(), None).unwrap();
-        assert!(wait_until(Duration::from_secs(10), || !alive(
-            svc.pid, &svc.exe
-        )));
+        assert!(wait_until(Duration::from_secs(10), || !alive(&svc)));
         let log = fs::read_to_string(sv.log_path("t-log")).unwrap();
         assert!(log.contains("127.0.0.1"), "{log}");
+    }
+
+    #[test]
+    fn output_of_a_grandchild_goes_to_the_log_file_too() {
+        let d = tempfile::tempdir().unwrap();
+        let sv = Supervisor::new(d.path());
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+        let cmd = PathBuf::from(root).join("System32\\cmd.exe");
+        let args = ["/d", "/c", "ping", "-n", "1", "127.0.0.1"].map(String::from);
+        let svc = sv.start("t-child", &cmd, &args, d.path(), None).unwrap();
+        assert!(wait_until(Duration::from_secs(10), || !alive(&svc)));
+        let log = fs::read_to_string(sv.log_path("t-child")).unwrap();
+        assert!(log.contains("127.0.0.1"), "{log}");
+    }
+
+    #[test]
+    fn only_a_program_from_the_given_folder_is_ended() {
+        let d = tempfile::tempdir().unwrap();
+        let sv = Supervisor::new(d.path());
+        let svc = sv
+            .start("t-orphan", &ping(), &long_ping(), d.path(), None)
+            .unwrap();
+        assert!(!end_if_from(svc.pid, d.path()));
+        assert!(alive(&svc));
+        assert!(end_if_from(svc.pid, ping().parent().unwrap()));
+        assert!(!alive(&svc));
     }
 
     #[test]
@@ -396,10 +507,53 @@ mod tests {
         )
         .unwrap();
         assert!(sv.running("t-stale").unwrap().is_none());
+        // same pid and program, created at another time: not ours either (the user's own cmd.exe, say)
+        let mut old = svc.clone();
+        old.started -= 3600;
+        fs::write(
+            sv.state_path("t-stale"),
+            serde_json::to_string(&old).unwrap(),
+        )
+        .unwrap();
+        assert!(sv.running("t-stale").unwrap().is_none());
+        assert!(!sv.stop("t-stale", None, Duration::ZERO).unwrap());
+        assert!(
+            alive(&svc),
+            "stop must not touch a process we did not start"
+        );
         // clean up the real process
         terminate(svc.pid).unwrap();
         // a pid that cannot exist
-        assert!(!alive(u32::MAX - 1, &svc.exe));
+        let mut gone = svc;
+        gone.pid = u32::MAX - 1;
+        assert!(!alive(&gone));
+    }
+
+    #[test]
+    fn a_program_started_through_a_junction_is_recognised() {
+        let d = tempfile::tempdir().unwrap();
+        let (real, link) = (d.path().join("real"), d.path().join("link"));
+        fs::create_dir_all(&real).unwrap();
+        fs::copy(ping(), real.join("ping.exe")).unwrap();
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &real])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "mklink failed");
+        let sv = Supervisor::new(d.path());
+        let svc = sv
+            .start(
+                "t-link",
+                &link.join("ping.exe"),
+                &long_ping(),
+                d.path(),
+                None,
+            )
+            .unwrap();
+        let seen = sv.running("t-link").unwrap().is_some();
+        terminate(svc.pid).unwrap();
+        assert!(seen);
     }
 
     #[test]
@@ -416,7 +570,45 @@ mod tests {
             sv.stop("t-grace", Some(g), Duration::from_millis(200))
                 .unwrap()
         );
-        assert!(!alive(svc.pid, &svc.exe));
+        assert!(!alive(&svc));
+    }
+
+    #[test]
+    fn a_second_command_waits_for_the_first() {
+        let d = tempfile::tempdir().unwrap();
+        let first = lock(d.path()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let home = d.path().to_path_buf();
+        let second = std::thread::spawn(move || {
+            let _held = lock(&home).unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+        drop(first);
+        assert!(rx.recv_timeout(Duration::from_secs(10)).is_ok());
+        second.join().unwrap();
+    }
+
+    #[test]
+    fn a_damaged_record_does_not_block_the_others() {
+        let d = tempfile::tempdir().unwrap();
+        let sv = Supervisor::new(d.path());
+        let svc = sv
+            .start("t-good", &ping(), &long_ping(), d.path(), None)
+            .unwrap();
+        fs::write(sv.state_path("t-bad"), "").unwrap();
+        let names: Vec<String> = sv
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|(s, _)| s.name)
+            .collect();
+        let bad = sv.running("t-bad").unwrap();
+        terminate(svc.pid).unwrap();
+        assert_eq!(names, ["t-good"]);
+        assert!(bad.is_none());
+        assert!(!sv.stop("t-bad", None, Duration::ZERO).unwrap());
+        assert!(!sv.state_path("t-bad").exists());
     }
 
     #[test]

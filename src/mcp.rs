@@ -46,7 +46,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "status",
-        about: "Installed tools and the project config of a folder.",
+        about: "Installed tools and the project config of a folder. It only reads; doctor says whether the project can start.",
         params: &[DIR],
     },
     Tool {
@@ -69,7 +69,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "use",
-        about: "Pin an installed tool version for a project in litenv.toml.",
+        about: "Pin an installed tool version for a project in litenv.toml. With mariadb or postgres it also adds the [db] section, which makes `up` start that server.",
         params: &[
             DIR,
             ("tool", "string", true, "php, mariadb, postgres, node, ..."),
@@ -114,7 +114,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "logs",
-        about: "Last lines of a service log (default nginx-error). An unknown name lists the available ones.",
+        about: "Last lines of a service log (default nginx-error), newest last. The nginx and database logs are shared by all projects and keep old entries. An unknown name lists the available ones.",
         params: &[
             (
                 "name",
@@ -132,7 +132,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "db_create",
-        about: "Create a database (default name: the project's).",
+        about: "Create a database; `up` starts the server but creates none. Default name: the project's, with '_' for every other character (my-app: my_app). .env is only written with write_env = true under [db] in litenv.toml (env_written).",
         params: &[DIR, ("name", "string", false, "database name"), ENGINE],
     },
     Tool {
@@ -353,7 +353,7 @@ fn handle(message: &Value) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "litenv", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "LitEnv runs PHP sites, databases and runtimes on this Windows PC. Start with `status` and `doctor`; `up` starts a project. Errors say which command fixes them.",
+                "instructions": "LitEnv runs PHP sites, databases and runtimes on this Windows PC. Start with `status` and `doctor`; `up` starts a project. Errors say which command fixes them; `litenv <command> --flag` is the tool of that name with that argument (--no-hosts: hosts=false, --yes: confirm=true). `litenv trust` and `litenv link` have no tool: ask the user to run them. `litenv.toml` is a plain file you can edit; `up` applies it.",
             }))
         }
         "ping" => ok(json!({})),
@@ -412,8 +412,9 @@ pub fn install(client: &str, dry_run: bool, json_out: bool) -> Result<()> {
         "command": std::env::current_exe()?,
         "args": ["mcp"],
     });
-    if let Ok(home) = std::env::var("LITENV_HOME") {
-        entry["env"] = json!({ "LITENV_HOME": home });
+    // The full path: the client starts the server in a folder of its own choice.
+    if std::env::var_os("LITENV_HOME").is_some_and(|h| !h.is_empty()) {
+        entry["env"] = json!({ "LITENV_HOME": crate::paths::home()? });
     }
     let path = std::env::current_dir()?.join(file);
     let old = path

@@ -311,6 +311,8 @@ fn server(flag: Option<&str>, project: Option<&config::Project>) -> Result<Serve
         .filter(|d| d.engine == engine.name())
         .and_then(|d| d.version.as_deref());
     let home = paths::home()?;
+    // Only for starting the server: a long backup must not hold up other commands.
+    let _lock = crate::proc::lock(&home)?;
     Ok(Server(db::start(
         &home,
         &Supervisor::new(&home),

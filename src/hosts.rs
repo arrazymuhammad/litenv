@@ -30,9 +30,32 @@ fn line_for(domain: &str) -> String {
     format!("127.0.0.1 {domain} {MARK}")
 }
 
+/// The hosts file has no declared encoding, and other tools write comments in the local code page. One
+/// char per byte (Latin-1) reads any of them, and `encode` gives back exactly the same bytes.
+fn decode(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| char::from(*b)).collect()
+}
+
+/// Undoes `decode`. What we add is ASCII, so every char fits.
+fn encode(text: &str) -> Vec<u8> {
+    text.chars().map(|c| c as u8).collect()
+}
+
 fn read_hosts() -> Result<String> {
     let path = paths::hosts_file();
-    std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))
+    let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(decode(&bytes))
+}
+
+/// `plan` for several domains at once.
+fn plan_all(text: &str, action: Action, domains: &[&str]) -> Option<String> {
+    let mut new: Option<String> = None;
+    for d in domains {
+        if let Some(t) = plan(new.as_deref().unwrap_or(text), action, d) {
+            new = Some(t);
+        }
+    }
+    new
 }
 
 fn is_linked(text: &str, domain: &str) -> bool {
@@ -60,38 +83,45 @@ fn plan(text: &str, action: Action, domain: &str) -> Option<String> {
             if !is_linked(text, domain) {
                 return None;
             }
-            let kept: Vec<&str> = text.lines().filter(|l| l.trim() != wanted).collect();
-            Some(kept.join("\r\n") + "\r\n")
+            // Other lines keep their own line endings.
+            Some(
+                text.split_inclusive('\n')
+                    .filter(|l| l.trim() != wanted)
+                    .collect(),
+            )
         }
     }
 }
 
 /// Write the change directly. Returns Ok(false) when nothing needed changing.
-fn apply_direct(action: Action, domain: &str) -> std::io::Result<bool> {
+fn apply_direct(action: Action, domains: &[&str]) -> std::io::Result<bool> {
     let path = paths::hosts_file();
-    let text = std::fs::read_to_string(&path)?;
-    match plan(&text, action, domain) {
+    let text = decode(&std::fs::read(&path)?);
+    match plan_all(&text, action, domains) {
         None => Ok(false),
         Some(new_text) => {
-            std::fs::write(&path, new_text)?;
+            std::fs::write(&path, encode(&new_text))?;
             Ok(true)
         }
     }
 }
 
-/// Entry point of the hidden elevated helper: `litenv hosts-apply <add|remove> <domain>`.
+/// Entry point of the hidden elevated helper: `litenv hosts-apply <add|remove> <domain>...`.
 /// Only touches lines that end with the litenv marker, and only for .test/.localhost domains.
-pub fn apply_elevated(action: &str, domain: &str) -> Result<()> {
-    config::check_domain(domain)?;
+pub fn apply_elevated(action: &str, domains: &[String]) -> Result<()> {
+    let domains: Vec<&str> = domains.iter().map(String::as_str).collect();
+    for d in &domains {
+        config::check_domain(d)?;
+    }
     let action = Action::parse(action)?;
-    apply_direct(action, domain).context("writing hosts file")?;
+    apply_direct(action, &domains).context("writing hosts file")?;
     Ok(())
 }
 
 /// Re-run this executable through UAC (one prompt) for the hosts-file step only.
 /// Native `ShellExecuteExW` with the "runas" verb: no PowerShell, same behaviour from cmd, PowerShell and Git Bash.
 #[cfg(windows)]
-fn elevate(action: Action, domain: &str) -> Result<()> {
+fn elevate(action: Action, domains: &[&str]) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
@@ -102,8 +132,8 @@ fn elevate(action: Action, domain: &str) -> Result<()> {
 
     let wide = |s: &std::ffi::OsStr| -> Vec<u16> { s.encode_wide().chain([0]).collect() };
     let exe = std::env::current_exe().context("cannot find litenv.exe path")?;
-    // `domain` passed check_domain (letters, digits, '-', '.') and `action` is a fixed word, so no quoting is needed.
-    let params = format!("hosts-apply {} {domain}", action.as_str());
+    // Each domain passed check_domain (letters, digits, '-', '.') and `action` is a fixed word, so no quoting is needed.
+    let params = format!("hosts-apply {} {}", action.as_str(), domains.join(" "));
     let (verb, file, params) = (
         wide("runas".as_ref()),
         wide(exe.as_os_str()),
@@ -149,7 +179,7 @@ fn elevate(action: Action, domain: &str) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-fn elevate(_action: Action, _domain: &str) -> Result<()> {
+fn elevate(_action: Action, _domains: &[&str]) -> Result<()> {
     bail!("editing the hosts file needs root; run `sudo litenv link`")
 }
 
@@ -183,25 +213,21 @@ fn run(action: Action, dry_run: bool) -> Result<()> {
         return Ok(());
     }
 
-    apply(action, &domain)?;
+    apply(action, &[&domain])?;
     println!("{done_msg}");
     Ok(())
 }
 
 /// Writes the hosts file, asking for UAC if needed. Prints nothing on stdout.
-fn apply(action: Action, domain: &str) -> Result<()> {
-    match apply_direct(action, domain) {
+fn apply(action: Action, domains: &[&str]) -> Result<()> {
+    match apply_direct(action, domains) {
         Ok(_) => {}
         Err(e) if e.kind() == ErrorKind::PermissionDenied => {
             eprintln!("hosts file needs Administrator: asking Windows for permission (UAC)...");
-            elevate(action, domain)?;
+            elevate(action, domains)?;
             // The elevated window prints nothing we can see, so verify by reading the file again.
             let after = read_hosts()?;
-            let ok = match action {
-                Action::Add => is_linked(&after, domain),
-                Action::Remove => !is_linked(&after, domain),
-            };
-            if !ok {
+            if plan_all(&after, action, domains).is_some() {
                 bail!("the elevated step finished but the hosts file is unchanged");
             }
         }
@@ -234,8 +260,20 @@ pub fn ensure(add: bool, domain: &str) -> Result<bool> {
     if plan(&read_hosts()?, action, domain).is_none() {
         return Ok(false);
     }
-    apply(action, domain)?;
+    apply(action, &[domain])?;
     Ok(true)
+}
+
+/// Removes several entries with one UAC prompt.
+pub fn remove_all(domains: &[String]) -> Result<()> {
+    let domains: Vec<&str> = domains.iter().map(String::as_str).collect();
+    for d in &domains {
+        config::check_domain(d)?;
+    }
+    if plan_all(&read_hosts()?, Action::Remove, &domains).is_some() {
+        apply(Action::Remove, &domains)?;
+    }
+    Ok(())
 }
 
 pub fn link(dry_run: bool) -> Result<()> {
@@ -254,5 +292,28 @@ mod marked_tests {
     fn only_our_lines_are_listed() {
         let t = "127.0.0.1 localhost\n127.0.0.1 a.test # litenv\n127.0.0.1 b.test # laragon magic!\n# 127.0.0.1 c.test # litenv\n";
         assert_eq!(marked_domains(t), ["a.test"]);
+    }
+
+    #[test]
+    fn several_entries_go_in_one_step() {
+        let t = "127.0.0.1 a.test # litenv\n10.0.0.1 nas\n127.0.0.1 b.test # litenv\n";
+        let all = ["a.test", "b.test", "c.test"];
+        let left = plan_all(t, Action::Remove, &all).unwrap();
+        assert_eq!(left, "10.0.0.1 nas\n");
+        assert!(plan_all(&left, Action::Remove, &all).is_none());
+    }
+
+    #[test]
+    fn everything_else_in_the_file_stays_byte_for_byte() {
+        // a comment in a local code page (not UTF-8), and mixed line endings
+        let old = b"# caf\xe9\n10.0.0.1 nas\r\n127.0.0.1 b.test";
+        let added = plan(&decode(old), Action::Add, "a.test").unwrap();
+        let mut want = old.to_vec();
+        want.extend(b"\r\n127.0.0.1 a.test # litenv\r\n");
+        assert_eq!(encode(&added), want);
+        assert!(plan(&added, Action::Add, "a.test").is_none());
+        let removed = plan(&added, Action::Remove, "a.test").unwrap();
+        assert_eq!(encode(&removed), [old.as_slice(), b"\r\n"].concat());
+        assert!(plan(&removed, Action::Remove, "a.test").is_none());
     }
 }
