@@ -264,6 +264,19 @@ pub fn ensure(add: bool, domain: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Links several domains with one UAC prompt. Returns true if the hosts file had to change.
+pub fn add_all(domains: &[String]) -> Result<bool> {
+    let domains: Vec<&str> = domains.iter().map(String::as_str).collect();
+    for d in &domains {
+        config::check_domain(d)?;
+    }
+    if plan_all(&read_hosts()?, Action::Add, &domains).is_none() {
+        return Ok(false);
+    }
+    apply(Action::Add, &domains)?;
+    Ok(true)
+}
+
 /// Removes several entries with one UAC prompt.
 pub fn remove_all(domains: &[String]) -> Result<()> {
     let domains: Vec<&str> = domains.iter().map(String::as_str).collect();

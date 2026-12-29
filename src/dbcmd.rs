@@ -55,8 +55,13 @@ impl Server {
         let e = self.engine();
         let port = e.port().to_string();
         match e {
-            Engine::Mariadb => {
-                let mut c = Command::new(self.0.bin.join("mariadb.exe"));
+            Engine::Mariadb | Engine::Mysql => {
+                let client = if e == Engine::Mysql {
+                    "mysql.exe"
+                } else {
+                    "mariadb.exe"
+                };
+                let mut c = Command::new(self.0.bin.join(client));
                 c.args(["--no-defaults", "--protocol=tcp", "-h", "127.0.0.1"])
                     .args([
                         "-P",
@@ -84,7 +89,7 @@ impl Server {
     /// Run one statement and return the output rows.
     fn query(&self, database: Option<&str>, sql: &str) -> Result<Vec<String>> {
         let flag = match self.engine() {
-            Engine::Mariadb => "-e",
+            Engine::Mariadb | Engine::Mysql => "-e",
             Engine::Postgres => "-c",
         };
         let out = run(self.client(database).args([flag, sql]))?;
@@ -99,7 +104,7 @@ impl Server {
     /// User databases, without the server's own.
     fn databases(&self) -> Result<Vec<String>> {
         let sql = match self.engine() {
-            Engine::Mariadb => "SHOW DATABASES",
+            Engine::Mariadb | Engine::Mysql => "SHOW DATABASES",
             Engine::Postgres => {
                 "SELECT datname FROM pg_database WHERE NOT datistemplate ORDER BY datname"
             }
@@ -112,8 +117,8 @@ impl Server {
     fn exists(&self, name: &str) -> Result<bool> {
         let all = self.databases()?;
         Ok(match self.engine() {
-            // Database names are case-insensitive for MariaDB on Windows.
-            Engine::Mariadb => all.iter().any(|d| d.eq_ignore_ascii_case(name)),
+            // Database names are case-insensitive for MariaDB and MySQL on Windows.
+            Engine::Mariadb | Engine::Mysql => all.iter().any(|d| d.eq_ignore_ascii_case(name)),
             Engine::Postgres => all.iter().any(|d| d == name),
         })
     }
@@ -125,7 +130,7 @@ impl Server {
         }
         let q = quote(self.engine(), name);
         let sql = match self.engine() {
-            Engine::Mariadb => format!("CREATE DATABASE {q} CHARACTER SET utf8mb4"),
+            Engine::Mariadb | Engine::Mysql => format!("CREATE DATABASE {q} CHARACTER SET utf8mb4"),
             Engine::Postgres => format!("CREATE DATABASE {q}"),
         };
         self.query(None, &sql)?;
@@ -139,7 +144,7 @@ impl Server {
         }
         let q = quote(self.engine(), name);
         let sql = match self.engine() {
-            Engine::Mariadb => format!("DROP DATABASE {q}"),
+            Engine::Mariadb | Engine::Mysql => format!("DROP DATABASE {q}"),
             // FORCE closes open connections (a dev server left running), PostgreSQL 13+.
             Engine::Postgres => format!("DROP DATABASE {q} WITH (FORCE)"),
         };
@@ -150,7 +155,7 @@ impl Server {
     fn table_count(&self, name: &str) -> Result<u64> {
         let rows = match self.engine() {
             // `name` passed check_name, so it is safe inside the quotes.
-            Engine::Mariadb => self.query(
+            Engine::Mariadb | Engine::Mysql => self.query(
                 None,
                 &format!(
                     "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='{name}'"
@@ -187,8 +192,13 @@ impl Server {
         let e = self.engine();
         let port = e.port().to_string();
         let mut cmd = match e {
-            Engine::Mariadb => {
-                let mut c = Command::new(self.0.bin.join("mariadb-dump.exe"));
+            Engine::Mariadb | Engine::Mysql => {
+                let dump = if e == Engine::Mysql {
+                    "mysqldump.exe"
+                } else {
+                    "mariadb-dump.exe"
+                };
+                let mut c = Command::new(self.0.bin.join(dump));
                 c.args(["--no-defaults", "--protocol=tcp", "-h", "127.0.0.1"])
                     .args(["-P", &port, "-u", e.user()])
                     .args([
@@ -225,6 +235,11 @@ impl Server {
                 // --sandbox: statements in the file cannot run programs or read other files.
                 cmd.arg("--sandbox").stdin(Stdio::from(File::open(file)?));
             }
+            Engine::Mysql => {
+                // MySQL has no --sandbox; --binary-mode turns off the client's own commands (\!, source).
+                cmd.arg("--binary-mode")
+                    .stdin(Stdio::from(File::open(file)?));
+            }
             Engine::Postgres => {
                 cmd.args(["-q", "--single-transaction", "-f"]).arg(file);
             }
@@ -245,14 +260,16 @@ fn run(cmd: &mut Command) -> Result<String> {
 
 fn quote(engine: Engine, name: &str) -> String {
     match engine {
-        Engine::Mariadb => format!("`{name}`"),
+        Engine::Mariadb | Engine::Mysql => format!("`{name}`"),
         Engine::Postgres => format!("\"{name}\""),
     }
 }
 
 fn is_system(engine: Engine, name: &str) -> bool {
     let own: &[&str] = match engine {
-        Engine::Mariadb => &["mysql", "information_schema", "performance_schema", "sys"],
+        Engine::Mariadb | Engine::Mysql => {
+            &["mysql", "information_schema", "performance_schema", "sys"]
+        }
         Engine::Postgres => &["postgres", "template0", "template1"],
     };
     own.iter().any(|d| d.eq_ignore_ascii_case(name))
@@ -279,7 +296,7 @@ fn check_name(engine: Engine, name: &str) -> Result<()> {
 }
 
 /// `my-app` -> `my_app`, so the name needs no quoting in application code.
-fn name_for_project(project: &str) -> String {
+pub(crate) fn name_for_project(project: &str) -> String {
     project
         .chars()
         .map(|c| {
@@ -302,11 +319,11 @@ fn server(flag: Option<&str>, project: Option<&config::Project>) -> Result<Serve
     let cfg = project.and_then(|p| p.db.as_ref());
     let Some(name) = flag.or(cfg.map(|d| d.engine.as_str())) else {
         bail!(
-            "which database server? Pass --engine mariadb|postgres, or run `litenv use mariadb <version>` in the project"
+            "which database server? Pass --engine mariadb|mysql|postgres, or run `litenv use mariadb <version>` in the project"
         );
     };
     let engine = Engine::from_name(name)
-        .with_context(|| format!("litenv runs mariadb and postgres, not '{name}'"))?;
+        .with_context(|| format!("litenv runs mariadb, mysql and postgres, not '{name}'"))?;
     let version = cfg
         .filter(|d| d.engine == engine.name())
         .and_then(|d| d.version.as_deref());
@@ -321,10 +338,27 @@ fn server(flag: Option<&str>, project: Option<&config::Project>) -> Result<Serve
     )?))
 }
 
+/// A new, empty database for an app being created: an existing one is left alone.
+pub(crate) fn create_new(engine: Engine, database: &str) -> Result<()> {
+    check_name(engine, database)?;
+    if !server(Some(engine.name()), None)?.create(database)? {
+        bail!(
+            "the database '{database}' exists already; pick another name, or remove it with `litenv db drop {database} --yes --engine {}`",
+            engine.name()
+        );
+    }
+    Ok(())
+}
+
 /// The given name, or the project's.
 fn target(name: Option<String>, project: Option<&config::Project>) -> Result<String> {
     name.or_else(|| project.map(|p| name_for_project(&p.name)))
         .context("give a database name (there is no litenv.toml here to take it from)")
+}
+
+/// `.env` follows the project's own database only: making another one must not repoint the app.
+fn is_own_database(name: &str, project: Option<&config::Project>) -> bool {
+    project.is_some_and(|p| name_for_project(&p.name) == name)
 }
 
 /// `<home>/backups/<engine>/<name>-YYYYMMDD-HHMMSS.sql` (UTC).
@@ -357,7 +391,8 @@ pub fn run_action(action: Action, engine: Option<&str>, json_out: bool) -> Resul
                 Some(file)
                     if project
                         .and_then(|p| p.db.as_ref())
-                        .is_some_and(|d| d.write_env && d.engine == e.name()) =>
+                        .is_some_and(|d| d.write_env && d.engine == e.name())
+                        && is_own_database(&name, project) =>
                 {
                     dotenv::write(file.parent().context("project folder")?, e, &name)?
                 }

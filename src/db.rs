@@ -16,16 +16,18 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Engine {
     Mariadb,
+    Mysql,
     Postgres,
 }
 
 impl Engine {
-    pub const ALL: [Engine; 2] = [Engine::Mariadb, Engine::Postgres];
+    pub const ALL: [Engine; 3] = [Engine::Mariadb, Engine::Mysql, Engine::Postgres];
 
     /// Same name for `[db] engine`, the installable tool, the service and the log file.
     pub fn name(self) -> &'static str {
         match self {
             Engine::Mariadb => "mariadb",
+            Engine::Mysql => "mysql",
             Engine::Postgres => "postgres",
         }
     }
@@ -36,14 +38,14 @@ impl Engine {
 
     pub fn port(self) -> u16 {
         match self {
-            Engine::Mariadb => 3306,
+            Engine::Mariadb | Engine::Mysql => 3306,
             Engine::Postgres => 5432,
         }
     }
 
     pub fn user(self) -> &'static str {
         match self {
-            Engine::Mariadb => "root",
+            Engine::Mariadb | Engine::Mysql => "root",
             Engine::Postgres => "postgres",
         }
     }
@@ -51,7 +53,7 @@ impl Engine {
     /// Data files are compatible within a series: `12.3` for MariaDB, the major number for PostgreSQL.
     fn series(self, version: &str) -> String {
         let parts = match self {
-            Engine::Mariadb => 2,
+            Engine::Mariadb | Engine::Mysql => 2,
             Engine::Postgres => 1,
         };
         version.split('.').take(parts).collect::<Vec<_>>().join(".")
@@ -66,6 +68,7 @@ impl Engine {
     fn server_exe(self) -> &'static str {
         match self {
             Engine::Mariadb => "mariadbd.exe",
+            Engine::Mysql => "mysqld.exe",
             Engine::Postgres => "postgres.exe",
         }
     }
@@ -73,7 +76,7 @@ impl Engine {
     /// A file or folder that only a finished data folder has.
     fn marker(self) -> &'static str {
         match self {
-            Engine::Mariadb => "mysql",
+            Engine::Mariadb | Engine::Mysql => "mysql",
             Engine::Postgres => "PG_VERSION",
         }
     }
@@ -84,6 +87,13 @@ impl Engine {
             Engine::Mariadb => {
                 let mut c = Command::new(bin.join("mariadb-install-db.exe"));
                 c.arg(format!("--datadir={}", dir.display()));
+                c
+            }
+            Engine::Mysql => {
+                // "insecure": root without a password, like the other servers here.
+                let mut c = Command::new(bin.join("mysqld.exe"));
+                c.args(["--no-defaults", "--initialize-insecure"])
+                    .arg(format!("--datadir={}", dir.display()));
                 c
             }
             Engine::Postgres => {
@@ -106,11 +116,11 @@ impl Engine {
 
     fn server_args(self, home: &Path, data: &Path) -> Result<Vec<String>> {
         Ok(match self {
-            Engine::Mariadb => {
-                let conf = home.join("conf").join("mariadb");
+            Engine::Mariadb | Engine::Mysql => {
+                let conf = home.join("conf").join(self.name());
                 fs::create_dir_all(&conf)?;
                 let conf = conf.join("my.ini");
-                fs::write(&conf, my_ini(data)?)?;
+                fs::write(&conf, my_ini(self, data)?)?;
                 // --defaults-file must come first; it also keeps a stray C:\my.ini from being read.
                 vec![
                     format!("--defaults-file={}", conf.display()),
@@ -131,8 +141,13 @@ impl Engine {
     /// The clean shutdown, run with the tools next to the running server.
     fn shutdown_cmd(self, bin: &Path, data: &Path) -> Command {
         match self {
-            Engine::Mariadb => {
-                let mut c = Command::new(bin.join("mariadb-admin.exe"));
+            Engine::Mariadb | Engine::Mysql => {
+                let admin = if self == Engine::Mysql {
+                    "mysqladmin.exe"
+                } else {
+                    "mariadb-admin.exe"
+                };
+                let mut c = Command::new(bin.join(admin));
                 c.args(["--no-defaults", "--protocol=tcp", "-h", "127.0.0.1"])
                     .args([
                         "-u",
@@ -157,7 +172,7 @@ impl Engine {
         if !proc::wait_port(self.port(), limit) {
             return false;
         }
-        if self == Engine::Mariadb {
+        if self != Engine::Postgres {
             return true;
         }
         loop {
@@ -200,16 +215,22 @@ fn bin_of(exe: &str) -> PathBuf {
         .unwrap_or_default()
 }
 
-fn my_ini(data: &Path) -> Result<String> {
+fn my_ini(engine: Engine, data: &Path) -> Result<String> {
     let data = webconf::fwd(data);
     // Inside quotes only a quote or a line break could change the meaning.
     if data.contains(['"', '\n', '\r']) {
         bail!("the data folder path '{data}' cannot be written to a config file");
     }
+    // MySQL's second protocol (port 33060) would listen on every network interface.
+    let extra = if engine == Engine::Mysql {
+        "mysqlx=0\n"
+    } else {
+        ""
+    };
     Ok(format!(
         "# Generated by litenv. Edits are overwritten the next time `litenv up` runs.\n\
-[mysqld]\ndatadir=\"{data}\"\nport={}\nbind-address=127.0.0.1\ncharacter-set-server=utf8mb4\n",
-        Engine::Mariadb.port()
+[mysqld]\ndatadir=\"{data}\"\nport={}\nbind-address=127.0.0.1\ncharacter-set-server=utf8mb4\n{extra}",
+        engine.port()
     ))
 }
 
@@ -341,10 +362,14 @@ mod tests {
 
     #[test]
     fn servers_listen_on_localhost_only() {
-        let s = my_ini(Path::new(r"C:\Users\A B\.litenv\data\mariadb\12.3")).unwrap();
+        let my = my_ini(Engine::Mysql, Path::new("d")).unwrap();
+        assert!(my.contains("bind-address=127.0.0.1\n") && my.ends_with("mysqlx=0\n"));
+        let dir = Path::new(r"C:\Users\A B\.litenv\data\mariadb\12.3");
+        let s = my_ini(Engine::Mariadb, dir).unwrap();
+        assert!(!s.contains("mysqlx"));
         assert!(s.contains("bind-address=127.0.0.1\n"));
         assert!(s.contains("datadir=\"C:/Users/A B/.litenv/data/mariadb/12.3\"\n"));
-        assert!(my_ini(Path::new("a\"b")).is_err());
+        assert!(my_ini(Engine::Mariadb, Path::new("a\"b")).is_err());
         let pg = Engine::Postgres
             .server_args(Path::new("h"), Path::new("d"))
             .unwrap();

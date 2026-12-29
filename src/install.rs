@@ -2,7 +2,7 @@
 //! publish atomically.
 
 use crate::registry::{self, Layout, Resolved};
-use crate::{config, paths};
+use crate::{config, paths, phpmyadmin};
 use anyhow::{Context, Result, bail};
 use reqwest::StatusCode;
 use reqwest::blocking::Client;
@@ -57,7 +57,11 @@ pub fn list(json: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn run(tool: &str, version: Option<&str>, dry_run: bool, json: bool) -> Result<()> {
+pub fn run(tool: &str, version: Option<&str>, dry_run: bool, link: bool, json: bool) -> Result<()> {
+    // phpMyAdmin is started right away, which needs a database server: said before downloading.
+    if tool == phpmyadmin::NAME && !dry_run {
+        phpmyadmin::engine()?;
+    }
     let client = registry::client()?;
     // A project's pinned PHP version is the default for `litenv install php`.
     let from_project = (tool == "php" && version.is_none())
@@ -78,21 +82,31 @@ pub fn run(tool: &str, version: Option<&str>, dry_run: bool, json: bool) -> Resu
         downloaded = fetch_verified(&client, &r, &archive)?;
         publish(&r, &archive, &dest)?;
     }
+    let site = (r.tool == phpmyadmin::NAME && !dry_run)
+        .then(|| phpmyadmin::start(&dest, link))
+        .transpose()?;
 
     if json {
+        let mut out = serde_json::json!({
+            "ok": true,
+            "tool": r.tool,
+            "version": r.version,
+            "path": dest,
+            "already_installed": already,
+            "dry_run": dry_run,
+            "source": r.urls[0],
+            "sha256": r.sha256,
+            "downloaded_bytes": downloaded,
+        });
+        if let Some((url, hosts)) = &site {
+            out["url"] = url.as_str().into();
+            out["hosts"] = hosts.as_str().into();
+        }
+        println!("{out}");
+    } else if let Some((url, hosts)) = &site {
         println!(
-            "{}",
-            serde_json::json!({
-                "ok": true,
-                "tool": r.tool,
-                "version": r.version,
-                "path": dest,
-                "already_installed": already,
-                "dry_run": dry_run,
-                "source": r.urls[0],
-                "sha256": r.sha256,
-                "downloaded_bytes": downloaded,
-            })
+            "phpMyAdmin {} is up: {url}\n  hosts: {hosts}\n  stop it with `litenv down --all`; run this command again to start it",
+            r.version
         );
     } else if dry_run {
         println!(
@@ -221,6 +235,10 @@ pub fn uninstall_in(
 }
 
 pub fn uninstall(tool: &str, version: &str, dry_run: bool, json: bool) -> Result<()> {
+    if tool == phpmyadmin::NAME && !dry_run {
+        let (_, dir) = uninstall_in(&paths::bin_dir()?, tool, version, true)?;
+        phpmyadmin::check_not_running(&dir)?;
+    }
     let (version, dir) = uninstall_in(&paths::bin_dir()?, tool, version, dry_run)?;
     if json {
         println!(
@@ -270,7 +288,7 @@ fn part_file(archive: &Path) -> PathBuf {
 }
 
 /// Ensure `archive` exists with the expected hash. Returns bytes downloaded (0 on cache hit).
-fn fetch_verified(client: &Client, r: &Resolved, archive: &Path) -> Result<u64> {
+pub(crate) fn fetch_verified(client: &Client, r: &Resolved, archive: &Path) -> Result<u64> {
     if archive.is_file() && sha256_file(archive).is_ok_and(|h| h == r.sha256) {
         eprintln!("using cached {}", archive.display());
         return Ok(0);

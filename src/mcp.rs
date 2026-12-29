@@ -32,7 +32,7 @@ const ENGINE: (&str, &str, bool, &str) = (
     "engine",
     "string",
     false,
-    "mariadb or postgres; default: [db] engine in litenv.toml",
+    "mariadb, mysql or postgres; default: [db] engine in litenv.toml",
 );
 
 const TOOLS: &[Tool] = &[
@@ -70,6 +70,50 @@ const TOOLS: &[Tool] = &[
         params: &[DIR],
     },
     Tool {
+        name: "park",
+        about: "Serve every project folder inside a folder, each on <name>.test. Writes a litenv.toml where there is none. May show a Windows UAC prompt; set hosts=false to skip.",
+        params: &[
+            (
+                "dir",
+                "string",
+                true,
+                "absolute path of the folder that holds the projects",
+            ),
+            (
+                "dry_run",
+                "boolean",
+                false,
+                "only show what would be served",
+            ),
+            (
+                "hosts",
+                "boolean",
+                false,
+                "add the domains to the hosts file (default true)",
+            ),
+        ],
+    },
+    Tool {
+        name: "new_app",
+        about: "Create a new app in <dir>\\<name> and bring it up. Takes several minutes. May show a Windows UAC prompt; set hosts=false to skip.",
+        params: &[
+            (
+                "dir",
+                "string",
+                true,
+                "absolute path of the folder to create it in",
+            ),
+            ("kind", "string", true, "laravel or wordpress"),
+            ("name", "string", true, "folder and domain name"),
+            (
+                "hosts",
+                "boolean",
+                false,
+                "add the domain to the hosts file (default true)",
+            ),
+        ],
+    },
+    Tool {
         name: "install_list",
         about: "Tools LitEnv can install.",
         params: &[],
@@ -84,10 +128,15 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "use",
-        about: "Pin an installed tool version for a project in litenv.toml. With mariadb or postgres it also adds the [db] section, which makes `up` start that server.",
+        about: "Pin an installed tool version for a project in litenv.toml. With mariadb, mysql or postgres it also adds the [db] section, which makes `up` start that server.",
         params: &[
             DIR,
-            ("tool", "string", true, "php, mariadb, postgres, node, ..."),
+            (
+                "tool",
+                "string",
+                true,
+                "php, mariadb, mysql, postgres, node, ...",
+            ),
             ("version", "string", true, "installed version or series"),
         ],
     },
@@ -286,6 +335,23 @@ fn command_for(name: &str, args: &Value) -> Result<(Vec<String>, Option<PathBuf>
             }
         }
         "use" => push(&["use", &need("tool")?, &need("version")?]),
+        "park" => {
+            need("dir")?;
+            push(&["park"]);
+            if flag("dry_run")? == Some(true) {
+                push(&["--dry-run"]);
+            }
+            if flag("hosts")? == Some(false) {
+                push(&["--no-hosts"]);
+            }
+        }
+        "new_app" => {
+            need("dir")?;
+            push(&["new", &need("kind")?, &need("name")?]);
+            if flag("hosts")? == Some(false) {
+                push(&["--no-hosts"]);
+            }
+        }
         "up" | "restart" => {
             push(&[name]);
             if flag("hosts")? == Some(false) {
@@ -532,6 +598,30 @@ mod tests {
         assert_eq!(
             args_of("logs", json!({ "name": "mariadb", "lines": 5 })).unwrap(),
             ["logs", "mariadb", "-n", "5"]
+        );
+    }
+
+    #[test]
+    fn park_and_new_map_to_the_cli() {
+        let d = env!("CARGO_MANIFEST_DIR");
+        assert_eq!(
+            args_of("park", json!({ "dir": d, "dry_run": true, "hosts": false })).unwrap(),
+            ["park", "--dry-run", "--no-hosts", "--json"]
+        );
+        assert_eq!(
+            args_of(
+                "new_app",
+                json!({ "dir": d, "kind": "laravel", "name": "shop" })
+            )
+            .unwrap(),
+            ["new", "laravel", "shop", "--json"]
+        );
+        assert!(
+            args_of(
+                "new_app",
+                json!({ "dir": d, "kind": "laravel", "name": "-x" })
+            )
+            .is_err()
         );
     }
 

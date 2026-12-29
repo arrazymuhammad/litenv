@@ -20,7 +20,7 @@ pub struct Runtime {
 /// Where the programs of an installed tool live.
 fn program_dir(tool: &str, dir: &Path) -> PathBuf {
     match tool {
-        "mariadb" | "postgres" | "go" | "java" => dir.join("bin"),
+        "mariadb" | "mysql" | "postgres" | "go" | "java" => dir.join("bin"),
         "git" => dir.join("cmd"),
         _ => dir.to_path_buf(),
     }
@@ -31,7 +31,7 @@ fn pinned<'a>(project: Option<&'a config::Project>, tool: &str) -> Option<&'a st
     let p = project?;
     match tool {
         "php" => p.php.as_ref().map(|c| c.version.as_str()),
-        "mariadb" | "postgres" => {
+        "mariadb" | "mysql" | "postgres" => {
             p.db.as_ref()
                 .filter(|d| d.engine == tool)
                 .and_then(|d| d.version.as_deref())
@@ -84,8 +84,18 @@ pub fn resolve() -> Result<Runtime> {
     let mut composer = None;
     for tool in [
         "php", "node", "composer", "python", "go", "bun", "deno", "java", "git", "mariadb",
-        "postgres",
+        "mysql", "postgres", "redis",
     ] {
+        // MariaDB and MySQL both ship a `mysql` command; only the project's own goes on PATH.
+        let engine = project
+            .and_then(|p| p.db.as_ref())
+            .map(|d| d.engine.as_str());
+        if matches!(
+            (tool, engine),
+            ("mariadb", Some("mysql")) | ("mysql", Some("mariadb"))
+        ) {
+            continue;
+        }
         let want = pinned(project, tool);
         let Some(version) = install::installed_newest(tool, want)? else {
             if let Some(v) = want {

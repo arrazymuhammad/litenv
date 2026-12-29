@@ -8,7 +8,10 @@ mod hosts;
 mod import;
 mod install;
 mod mcp;
+mod newapp;
+mod park;
 mod paths;
+mod phpmyadmin;
 mod proc;
 mod projects;
 mod registry;
@@ -16,9 +19,11 @@ mod runtime;
 mod runtimes;
 mod schema;
 mod services;
+mod share;
 mod stack;
 mod system;
 mod tls;
+mod tray;
 mod ui;
 mod webconf;
 
@@ -88,6 +93,9 @@ enum Command {
         /// Resolve and show the source and checksum without downloading
         #[arg(long)]
         dry_run: bool,
+        /// phpMyAdmin only: do not touch the hosts file (no UAC prompt)
+        #[arg(long)]
+        no_hosts: bool,
         #[arg(long)]
         json: bool,
     },
@@ -105,7 +113,7 @@ enum Command {
     },
     /// Pin a tool version for this project in litenv.toml, e.g. `litenv use php 8.3`
     Use {
-        /// php, mariadb, postgres or a runtime such as node or python
+        /// php, mariadb, mysql, postgres or a runtime such as node or python
         tool: String,
         /// Installed version or series
         version: String,
@@ -117,6 +125,39 @@ enum Command {
         /// Do not touch the hosts file (no UAC prompt); reach the site with a Host header instead
         #[arg(long)]
         no_hosts: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a new app in ./<name> and bring it up, e.g. `litenv new wordpress blog`
+    New {
+        /// laravel or wordpress
+        #[arg(value_parser = ["laravel", "wordpress"])]
+        kind: String,
+        name: String,
+        /// Do not touch the hosts file (no UAC prompt)
+        #[arg(long)]
+        no_hosts: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Serve every project folder inside a folder, each on <name>.test
+    Park {
+        /// Default: the current folder
+        folder: Option<std::path::PathBuf>,
+        /// Only show what would be served
+        #[arg(long)]
+        dry_run: bool,
+        /// Do not touch the hosts file (no UAC prompt)
+        #[arg(long)]
+        no_hosts: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Give this site a public https address (Cloudflare quick tunnel)
+    Share {
+        /// End the public address
+        #[arg(long)]
+        stop: bool,
         #[arg(long)]
         json: bool,
     },
@@ -146,6 +187,17 @@ enum Command {
         /// Only print the address
         #[arg(long)]
         no_open: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Put an icon next to the clock with a menu for your sites
+    Tray {
+        /// Close the icon
+        #[arg(long)]
+        stop: bool,
+        /// Run the icon in this process
+        #[arg(long, hide = true)]
+        foreground: bool,
         #[arg(long)]
         json: bool,
     },
@@ -182,7 +234,7 @@ enum Command {
     Db {
         #[command(subcommand)]
         action: dbcmd::Action,
-        /// mariadb or postgres. Default: `[db] engine` in litenv.toml
+        /// mariadb, mysql or postgres. Default: `[db] engine` in litenv.toml
         #[arg(long, global = true)]
         engine: Option<String>,
         #[arg(long, global = true)]
@@ -264,6 +316,10 @@ fn main() {
             | Command::Use { json: true, .. }
             | Command::Up { json: true, .. }
             | Command::Down { json: true, .. }
+            | Command::Park { json: true, .. }
+            | Command::Share { json: true, .. }
+            | Command::Tray { json: true, .. }
+            | Command::New { json: true, .. }
             | Command::Restart { json: true, .. }
             | Command::Ps { json: true }
             | Command::Db { json: true, .. }
@@ -306,10 +362,11 @@ fn run(cli: Cli) -> Result<()> {
             version,
             list,
             dry_run,
+            no_hosts,
             json,
         } => match tool {
             _ if list => install::list(json),
-            Some(t) => install::run(&t, version.as_deref(), dry_run, json),
+            Some(t) => install::run(&t, version.as_deref(), dry_run, !no_hosts, json),
             None => {
                 anyhow::bail!("give a tool name, or use --list (e.g. `litenv install php 8.3`)")
             }
@@ -328,6 +385,19 @@ fn run(cli: Cli) -> Result<()> {
         Command::Up { no_hosts, json } => stack::up(!no_hosts, json),
         Command::Down { all, unlink, json } => stack::down(all, unlink, json),
         Command::Restart { no_hosts, json } => stack::restart(!no_hosts, json),
+        Command::New {
+            kind,
+            name,
+            no_hosts,
+            json,
+        } => newapp::create(&kind, &name, !no_hosts, json),
+        Command::Park {
+            folder,
+            dry_run,
+            no_hosts,
+            json,
+        } => park::run(folder.as_deref(), dry_run, !no_hosts, json),
+        Command::Share { stop, json } => share::run(stop, json),
         Command::Ps { json } => stack::ps(json),
         Command::Import {
             source: _,
@@ -353,6 +423,11 @@ fn run(cli: Cli) -> Result<()> {
             no_open,
             json,
         } => ui::run(port, !no_open, json),
+        Command::Tray {
+            stop,
+            foreground,
+            json,
+        } => tray::run(stop, foreground, json),
         Command::Projects { action, json } => projects::run(action, json),
         Command::Mcp {
             install,

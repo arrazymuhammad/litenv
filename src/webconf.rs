@@ -51,6 +51,36 @@ fn check_value(what: &str, v: &str) -> Result<()> {
     Ok(())
 }
 
+// ---------- the PHP program ----------
+
+const VC_FIX: &str = "install Microsoft's Visual C++ runtime (x64) from https://aka.ms/vc14/vc_redist.x64.exe, then try again";
+
+/// Why this PHP cannot run on this PC, if it cannot. The PHP builds for Windows need Microsoft's Visual C++
+/// runtime, which a fresh Windows may not have. `system32` is looked at first: starting a program that
+/// misses a DLL makes Windows show a dialog, and we would wait for someone to close it.
+pub fn php_problem(php_dir: &Path, system32: &Path) -> Option<String> {
+    let dll = "vcruntime140.dll";
+    if !system32.join(dll).is_file() && !php_dir.join(dll).is_file() {
+        return Some(format!(
+            "PHP needs {dll}, which is not on this PC; {VC_FIX}"
+        ));
+    }
+    match Command::new(php_dir.join("php.exe"))
+        .args(["-n", "-v"])
+        .output()
+    {
+        Ok(out) if out.status.success() => None,
+        // An old runtime is one reason, and PHP says so itself.
+        Ok(out) => Some(format!(
+            "php.exe does not run ({}) {}{}; {VC_FIX}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout).trim(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )),
+        Err(e) => Some(format!("php.exe does not start: {e}")),
+    }
+}
+
 // ---------- php.ini ----------
 
 /// Extensions from `WANTED_EXTENSIONS` that this PHP actually ships.
@@ -192,6 +222,8 @@ http {
     sendfile off;
     # No limit here: PHP's post_max_size and upload_max_filesize decide, and a project can raise them.
     client_max_body_size 0;
+    # A shared site has a long public name, more than the default hash bucket holds.
+    server_names_hash_bucket_size 128;
 
     # A domain that is not up. Without this, nginx answers it with the first site it finds.
     server {
@@ -332,6 +364,11 @@ server {
     }
 
     location ~ /\.(?!well-known) {
+        deny all;
+    }
+
+    # A project served from its own folder would hand out its LitEnv settings.
+    location ~* /litenv\.toml$ {
         deny all;
     }
 }
@@ -535,6 +572,16 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_visual_cpp_runtime_is_named_before_php_is_started() {
+        let (php, sys) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let e = php_problem(php.path(), sys.path()).unwrap();
+        assert!(e.contains("vcruntime140.dll") && e.contains("https://aka.ms/"));
+        fs::write(sys.path().join("vcruntime140.dll"), "").unwrap();
+        let e = php_problem(php.path(), sys.path()).unwrap();
+        assert!(e.contains("does not start"), "{e}");
+    }
+
+    #[test]
     fn php_ini_points_at_the_ext_folder_and_lists_extensions() {
         let ini = php_ini(
             Path::new(r"C:\Users\K\.litenv\bin\php\8.3.38"),
@@ -672,6 +719,7 @@ mod tests {
         assert!(v.contains(r#"include "C:/n/nginx/conf/fastcgi_params";"#));
         // dotfiles other than .well-known are not served
         assert!(v.contains(r"location ~ /\.(?!well-known)"));
+        assert!(v.contains(r"location ~* /litenv\.toml$"));
     }
 
     #[test]

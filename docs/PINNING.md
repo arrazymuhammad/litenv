@@ -23,8 +23,30 @@ To add or update a version:
    (newest first; the first entry is the default).
 4. `cargo test`, then `litenv install nginx <ver> --dry-run`.
 
-Reviewed so far:
+MySQL also publishes no SHA-256 (MD5 and a PGP signature), so it is pinned in `MYSQL_PINNED` the same way:
+
+1. Download `https://cdn.mysql.com/Downloads/MySQL-<series>/mysql-<ver>-winx64.zip` and the same URL with
+   `.asc` into a fresh empty folder.
+2. In an isolated keyring, import `https://repo.mysql.com/RPM-GPG-KEY-mysql-2025`. Its fingerprint must be
+   the one in the MySQL manual, "Signature Checking Using GnuPG" (in December 2026:
+   `BCA4 3417 C3B4 85DD 128E C6D4 B7B3 B788 A8D3 785C`, expires 2027-10-23).
+3. `gpg --verify` must say `Good signature`; the MD5 must match the download page.
+4. `sha256sum`, add the entry, `cargo test`, `litenv install mysql <ver> --dry-run`.
+
+| Version | Verified | Signed by |
+|---|---|---|
+| MySQL 8.4.13.1 | 2026-12-24 | MySQL Release Engineering (`A8D3785C`) |
+
+nginx, reviewed so far:
 
 | Version | Verified | Signed by |
 |---|---|---|
 | 1.30.9 | 2026-12-21 | Roman Arutyunyan (RSA 43387825DDB1BB97EC36BA5D007C8D7C15D87369), key from nginx.org/keys/arut.key |
+
+## WordPress
+
+wordpress.org publishes SHA-1 and MD5 for a release, no SHA-256 and no signature. To pin a new one:
+download `https://wordpress.org/wordpress-<version>.zip`, compare its SHA-1 with
+`https://wordpress.org/wordpress-<version>.zip.sha1`, then put the version and the file's SHA-256 in
+`WORDPRESS_PINNED` (`src/registry.rs`). This proves the file is what wordpress.org serves over HTTPS,
+not more.

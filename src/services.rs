@@ -16,6 +16,8 @@ use std::time::Duration;
 pub const MAILPIT: &str = "mailpit";
 pub const SMTP_PORT: u16 = 1025;
 pub const MAIL_UI_PORT: u16 = 8025;
+pub const REDIS: &str = "redis";
+pub const REDIS_PORT: u16 = 6379;
 
 fn prefix(domain: &str) -> String {
     format!("proc-{domain}-")
@@ -263,8 +265,69 @@ pub fn start_mail(home: &Path, sup: &Supervisor) -> Result<(Svc, bool)> {
     Ok((svc, true))
 }
 
+// ---------- Redis ----------
+
+pub fn wants_redis(project: &config::Project) -> bool {
+    project.services.as_ref().is_some_and(|s| s.redis)
+}
+
+/// Start Redis unless it is already up. Returns it and whether this call started it.
+pub fn start_redis(home: &Path, sup: &Supervisor) -> Result<(Svc, bool)> {
+    if let Some(svc) = sup.running(REDIS)? {
+        return Ok((svc, false));
+    }
+    let Some(version) = install::installed_newest(REDIS, None)? else {
+        coded!(
+            NOT_INSTALLED,
+            "redis is not installed. Fix: litenv install redis"
+        );
+    };
+    if stack::port_busy(REDIS_PORT) {
+        coded!(
+            PORT_IN_USE,
+            "port {REDIS_PORT} (redis) is already in use; stop what holds it and try again"
+        );
+    }
+    let exe = install::install_dir(REDIS, &version)?.join("redis-server.exe");
+    let data = home.join("data").join("redis");
+    fs::create_dir_all(&data)?;
+    // No paths: this build reads Windows paths wrongly, and the data folder is its working folder.
+    let args: Vec<String> = [
+        "--bind",
+        "127.0.0.1",
+        "--port",
+        "6379",
+        "--protected-mode",
+        "yes",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let svc = sup.start(REDIS, &exe, &args, &data, Some(REDIS_PORT))?;
+    if !proc::wait_port(REDIS_PORT, Duration::from_secs(10)) {
+        let log = stack::tail_lines(&sup.log_path(REDIS), 10);
+        let _ = sup.stop(REDIS, None, Duration::ZERO);
+        bail!("redis did not start. Log:\n{log}");
+    }
+    Ok((svc, true))
+}
+
+/// Asks Redis to save and exit; it is terminated if that does not work.
+pub fn stop_redis(sup: &Supervisor) -> Result<bool> {
+    let ask = sup.running(REDIS)?.and_then(|svc| {
+        let cli = Path::new(&svc.exe).with_file_name("redis-cli.exe");
+        cli.is_file().then(|| {
+            let mut c = Command::new(cli);
+            c.args(["-h", "127.0.0.1", "-p", "6379", "shutdown"]);
+            c
+        })
+    });
+    sup.stop(REDIS, ask, Duration::from_secs(5))
+}
+
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     fn table(toml: &str) -> BTreeMap<String, toml::Value> {

@@ -71,6 +71,9 @@ pub struct ServicesCfg {
     /// Catch outgoing mail: SMTP on 127.0.0.1:1025, web UI on http://127.0.0.1:8025
     #[serde(default)]
     pub mailpit: bool,
+    /// Redis on 127.0.0.1:6379, without a password
+    #[serde(default)]
+    pub redis: bool,
 }
 
 fn default_root() -> String {
@@ -161,6 +164,38 @@ pub fn load_current() -> Result<Project> {
     load(&path)
 }
 
+/// The settings a folder gets without a litenv.toml of its own: domain from the folder name, web root
+/// where `index.php` is, and the PHP that is installed already, so that `up` works right away.
+pub fn new_project(dir: &Path) -> Result<Project> {
+    let domain = dir
+        .file_name()
+        .and_then(|n| domain_for(&n.to_string_lossy()))
+        .unwrap_or_else(|| "app.test".into());
+    let php = crate::install::installed_newest("php", None)?
+        .map(|v| v.split('.').take(2).collect::<Vec<_>>().join("."))
+        .unwrap_or_else(|| DEFAULT_PHP.into());
+    Ok(Project {
+        name: domain.trim_end_matches(".test").to_string(),
+        domain,
+        root: root_for(dir).map_or_else(default_root, String::from),
+        php: Some(PhpCfg {
+            version: php,
+            workers: None,
+            extensions: Vec::new(),
+            ini: Default::default(),
+        }),
+        db: None,
+        tools: Default::default(),
+        processes: Default::default(),
+        services: None,
+    })
+}
+
+pub fn write_new(file: &Path, project: &Project) -> Result<()> {
+    std::fs::write(file, toml::to_string_pretty(project)?)
+        .with_context(|| format!("writing {}", file.display()))
+}
+
 pub fn init(force: bool) -> Result<()> {
     let cwd = std::env::current_dir()?;
     let target = cwd.join(FILE_NAME);
@@ -170,39 +205,17 @@ pub fn init(force: bool) -> Result<()> {
             target.display()
         );
     }
-    let domain = cwd
-        .file_name()
-        .and_then(|n| domain_for(&n.to_string_lossy()))
-        .unwrap_or_else(|| "app.test".into());
-    // The PHP that is already here, so that `up` works right after `init`.
-    let php = crate::install::installed_newest("php", None)?
-        .map(|v| v.split('.').take(2).collect::<Vec<_>>().join("."))
-        .unwrap_or_else(|| DEFAULT_PHP.into());
-    let root = root_for(&cwd);
-    let project = Project {
-        name: domain.trim_end_matches(".test").to_string(),
-        domain,
-        root: root.map_or_else(default_root, String::from),
-        php: Some(PhpCfg {
-            version: php.clone(),
-            workers: None,
-            extensions: Vec::new(),
-            ini: Default::default(),
-        }),
-        db: None,
-        tools: Default::default(),
-        processes: Default::default(),
-        services: None,
-    };
-    std::fs::write(&target, toml::to_string_pretty(&project)?)?;
+    let project = new_project(&cwd)?;
+    write_new(&target, &project)?;
     crate::projects::remember(&paths::home()?, &cwd)?;
     println!(
-        "created {}\n  http://{} serves \"{}\" with PHP {php}",
+        "created {}\n  http://{} serves \"{}\" with PHP {}",
         target.display(),
         project.domain,
-        project.root
+        project.root,
+        project.php.as_ref().map_or("", |p| p.version.as_str())
     );
-    if root.is_none() {
+    if root_for(&cwd).is_none() {
         println!(
             "  there is no index.php in this folder or in public\\ yet; `root` in {FILE_NAME} says where it will be"
         );
@@ -212,7 +225,7 @@ pub fn init(force: bool) -> Result<()> {
 }
 
 /// Pins `tool` to `version` in litenv.toml text, keeping comments, order and unknown keys.
-/// php -> `[php] version`; mariadb/postgres -> `[db] engine` + `version`; node -> `[tools] node`.
+/// php -> `[php] version`; mariadb/mysql/postgres -> `[db] engine` + `version`; node -> `[tools] node`.
 pub fn set_tool_version(text: &str, tool: &str, version: &str) -> Result<String> {
     use toml_edit::{DocumentMut, Item, Table, value};
     if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
@@ -233,13 +246,13 @@ pub fn set_tool_version(text: &str, tool: &str, version: &str) -> Result<String>
     };
     match tool {
         "php" => table("php", "version")?,
-        "mariadb" | "postgres" => table("db", "version")?,
+        "mariadb" | "mysql" | "postgres" => table("db", "version")?,
         "node" | "composer" | "python" | "go" | "bun" | "deno" | "java" | "git" => {
             table("tools", tool)?
         }
         other => {
             bail!(
-                "litenv.toml can pin php, mariadb, postgres and the runtimes; '{other}' has no setting yet"
+                "litenv.toml can pin php, mariadb, mysql, postgres and the runtimes; '{other}' has no setting yet"
             )
         }
     }

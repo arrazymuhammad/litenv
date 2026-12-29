@@ -15,13 +15,13 @@ struct Check {
     fix: Option<String>,
 }
 
-/// Port, label, and the `[db] engine` that needs it (none: every site does). Only fixed ports are here:
+/// Port, label, and the `[db] engine`s that need it (none: every site does). Only fixed ports are here:
 /// php-cgi takes any free one.
-const PORTS: &[(u16, &str, Option<&str>)] = &[
-    (80, "http", None),
-    (443, "https", None),
-    (3306, "mysql/mariadb", Some("mariadb")),
-    (5432, "postgres", Some("postgres")),
+const PORTS: &[(u16, &str, &[&str])] = &[
+    (80, "http", &[]),
+    (443, "https", &[]),
+    (3306, "mysql/mariadb", &["mariadb", "mysql"]),
+    (5432, "postgres", &["postgres"]),
 ];
 
 /// Tools a project needs: nginx plus everything litenv.toml names that LitEnv installs.
@@ -41,6 +41,9 @@ fn needed(project: &config::Project) -> Vec<(String, Option<String>)> {
     }
     if crate::services::wants_mail(project) {
         out.push((crate::services::MAILPIT.to_string(), None));
+    }
+    if crate::services::wants_redis(project) {
+        out.push((crate::services::REDIS.to_string(), None));
     }
     out
 }
@@ -82,6 +85,36 @@ fn check_project() -> Option<Check> {
                     detail: format!("{} needs: {}", project.name, missing.join(", ")),
                     fix: Some("run `litenv doctor --fix` to install them".into()),
                 }
+            }
+        }
+    })
+}
+
+/// The project's PHP starts on this PC. Nothing to say while it is not installed.
+fn check_php() -> Option<Check> {
+    let project = config::load(&config::find_file()?).ok()?;
+    let version = project.php.as_ref().map(|p| p.version.as_str());
+    let found = install::installed_newest("php", version).ok()??;
+    let problem = install::install_dir("php", &found).map_or_else(
+        |e| Some(format!("{e:#}")),
+        |dir| crate::webconf::php_problem(&dir, &crate::tls::system32("")),
+    );
+    Some(match problem {
+        None => Check {
+            name: "php".into(),
+            ok: true,
+            detail: format!("PHP {found} runs"),
+            fix: None,
+        },
+        Some(why) => {
+            let (detail, fix) = why
+                .rsplit_once("; ")
+                .unwrap_or((&why, "reinstall that PHP"));
+            Check {
+                name: "php".into(),
+                ok: false,
+                detail: detail.into(),
+                fix: Some(fix.into()),
             }
         }
     })
@@ -172,7 +205,7 @@ pub fn run(json: bool, fix: bool) -> Result<()> {
     let project = config::find_file().and_then(|f| config::load(&f).ok());
     let engine = project.and_then(|p| p.db).map(|d| d.engine);
     for (port, label, needs) in PORTS {
-        let used = needs.is_none() || *needs == engine.as_deref();
+        let used = needs.is_empty() || engine.as_deref().is_some_and(|e| needs.contains(&e));
         checks.push(check_port(*port, label, used));
     }
     checks.push(check_hosts());
@@ -180,6 +213,7 @@ pub fn run(json: bool, fix: bool) -> Result<()> {
     checks.push(check_home());
     checks.push(check_services(&sup));
     checks.extend(check_project());
+    checks.extend(check_php());
 
     let all_ok = checks.iter().all(|c| c.ok);
     if json {

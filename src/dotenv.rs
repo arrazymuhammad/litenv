@@ -10,6 +10,7 @@ use std::path::Path;
 fn entries(engine: Engine, database: &str) -> [(&'static str, String); 6] {
     let connection = match engine {
         Engine::Mariadb => "mariadb",
+        Engine::Mysql => "mysql",
         Engine::Postgres => "pgsql",
     };
     [

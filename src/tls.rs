@@ -158,7 +158,7 @@ pub fn php_ca_bundle(home: &Path) -> Result<Option<PathBuf>> {
 // ---------- Windows tools ----------
 
 /// Full path, so a `whoami` or `certutil` elsewhere on PATH (Git ships its own `whoami`) is never run.
-fn system32(exe: &str) -> PathBuf {
+pub fn system32(exe: &str) -> PathBuf {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     PathBuf::from(root).join("System32").join(exe)
 }

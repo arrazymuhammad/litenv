@@ -42,13 +42,33 @@ pub const TOOLS: &[Tool] = &[
         hosts: &["downloads.mariadb.org"],
     },
     Tool {
+        name: "mysql",
+        about: "MySQL 8.4 LTS (reviewed, pinned SHA-256: see docs/PINNING.md)",
+        hosts: &["cdn.mysql.com"],
+    },
+    Tool {
         name: "postgres",
         about: "PostgreSQL (EDB binaries zip, default: newest major)",
         hosts: &["get.enterprisedb.com"],
     },
     Tool {
+        name: "phpmyadmin",
+        about: "phpMyAdmin, served on https://phpmyadmin.test (needs PHP, nginx and MariaDB or MySQL)",
+        hosts: &["files.phpmyadmin.net"],
+    },
+    Tool {
         name: "mailpit",
         about: "Mailpit local mail catcher",
+        hosts: &["github.com"],
+    },
+    Tool {
+        name: "redis",
+        about: "Redis for Windows (community build from redis-windows/redis-windows)",
+        hosts: &["github.com"],
+    },
+    Tool {
+        name: "cloudflared",
+        about: "Cloudflare's tunnel client, used by `litenv share`",
         hosts: &["github.com"],
     },
     Tool {
@@ -156,7 +176,11 @@ pub fn resolve(c: &Client, tool: &str, req: Option<&str>) -> Result<Resolved> {
         "node" => resolve_node(c, req)?,
         "composer" => resolve_composer(c, req)?,
         "mariadb" => resolve_mariadb(c, req)?,
+        "mysql" => resolve_mysql(req)?,
+        "phpmyadmin" => resolve_phpmyadmin(c, req)?,
         "mailpit" => resolve_mailpit(c, req)?,
+        "redis" => resolve_redis(c, req)?,
+        "cloudflared" => resolve_cloudflared(c, req)?,
         "postgres" => resolve_postgres(c, req)?,
         "python" => runtimes::python(c, req)?,
         "go" => runtimes::go(c, req)?,
@@ -296,6 +320,101 @@ fn resolve_nginx(req: Option<&str>) -> Result<Resolved> {
         version: version.to_string(),
         urls: vec![format!("https://nginx.org/download/nginx-{version}.zip")],
         sha256: sha256.to_string(),
+        size: None,
+        layout: Layout::Zip,
+    })
+}
+
+// ---------- MySQL (pinned) ----------
+
+/// MySQL publishes MD5 and a PGP signature, no SHA-256: pinned after review, like nginx.
+pub const MYSQL_PINNED: &[(&str, &str)] = &[(
+    "8.4.13.1",
+    "b96b13299bd0e74deaf543ae77d7aea5dac57bfae24ae30902d8899912a43382",
+)];
+
+fn resolve_mysql(req: Option<&str>) -> Result<Resolved> {
+    let (version, sha256) = MYSQL_PINNED
+        .iter()
+        .find(|(v, _)| req.is_none_or(|r| matches_req(v, r)))
+        .with_context(|| {
+            let all: Vec<_> = MYSQL_PINNED.iter().map(|(v, _)| *v).collect();
+            format!(
+                "MySQL {} is not available: only reviewed versions can be installed ({}). See docs/PINNING.md",
+                req.unwrap_or("?"),
+                all.join(", ")
+            )
+        })?;
+    let series: Vec<&str> = version.split('.').take(2).collect();
+    Ok(Resolved {
+        tool: "mysql",
+        version: version.to_string(),
+        urls: vec![format!(
+            "https://cdn.mysql.com/Downloads/MySQL-{}/mysql-{version}-winx64.zip",
+            series.join(".")
+        )],
+        sha256: sha256.to_string(),
+        size: None,
+        layout: Layout::Zip,
+    })
+}
+
+// ---------- WordPress (pinned) ----------
+
+/// WordPress publishes SHA-1 and MD5 only: pinned after review (docs/PINNING.md). Not a tool that
+/// `install` offers; `new wordpress` unpacks it into the new project.
+const WORDPRESS_PINNED: (&str, &str) = (
+    "7.2",
+    "1c2cc8b25bf47aedc0bf5efcdd3188280cadab326ef40f2f90f84940517889a7",
+);
+
+pub fn wordpress() -> Resolved {
+    let (version, sha256) = WORDPRESS_PINNED;
+    Resolved {
+        tool: "wordpress",
+        version: version.to_string(),
+        urls: vec![format!("https://wordpress.org/wordpress-{version}.zip")],
+        sha256: sha256.to_string(),
+        size: None,
+        layout: Layout::Zip,
+    }
+}
+
+// ---------- phpMyAdmin ----------
+
+/// The newest release, or an exact older one; each has its `.sha256` next to the zip.
+fn resolve_phpmyadmin(c: &Client, req: Option<&str>) -> Result<Resolved> {
+    let exact = req.filter(|r| r.split('.').count() == 3);
+    let version = match exact {
+        Some(v) => v.to_string(),
+        None => {
+            let json = get_text(c, "https://www.phpmyadmin.net/home_page/version.json")?;
+            let v: Value = serde_json::from_str(&json).context("parsing version.json")?;
+            let latest = v["version"].as_str().context("no version field")?;
+            if let Some(r) = req
+                && !matches_req(latest, r)
+            {
+                bail!(
+                    "phpMyAdmin {r}: the newest is {latest}; give an older one in full, like 5.2.2"
+                );
+            }
+            latest.to_string()
+        }
+    };
+    // It becomes part of a URL and of a folder name.
+    if !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        bail!("'{version}' is not a phpMyAdmin version");
+    }
+    let url = format!(
+        "https://files.phpmyadmin.net/phpMyAdmin/{version}/phpMyAdmin-{version}-all-languages.zip"
+    );
+    let sums = get_text(c, &format!("{url}.sha256"))?;
+    let sha256 = sums.split_whitespace().next().unwrap_or_default();
+    Ok(Resolved {
+        tool: "phpmyadmin",
+        version,
+        sha256: sha256.to_string(),
+        urls: vec![url],
         size: None,
         layout: Layout::Zip,
     })
@@ -545,6 +664,93 @@ fn resolve_postgres(c: &Client, req: Option<&str>) -> Result<Resolved> {
     })
 }
 
+// ---------- Redis (community Windows build) ----------
+
+/// Redis has no official Windows build. The MSYS2 zip of redis-windows is used; GitHub lists the
+/// SHA-256 of every asset.
+pub fn pick_redis(json: &str) -> Result<(String, String, String, u64)> {
+    let v: Value = serde_json::from_str(json).context("parsing GitHub release")?;
+    let tag = v["tag_name"].as_str().context("no tag_name")?;
+    // It becomes part of a folder name.
+    if !tag.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        bail!("unexpected release name '{tag}'");
+    }
+    let name = format!("Redis-{tag}-Windows-x64-msys2.zip");
+    let a = v["assets"]
+        .as_array()
+        .and_then(|a| a.iter().find(|x| x["name"] == name.as_str()))
+        .with_context(|| format!("{name} not in release assets"))?;
+    let digest = a["digest"].as_str().context("asset has no digest")?;
+    let sha = digest
+        .strip_prefix("sha256:")
+        .context("digest is not sha256")?;
+    Ok((
+        tag.to_string(),
+        a["browser_download_url"]
+            .as_str()
+            .context("no download url")?
+            .to_string(),
+        sha.to_string(),
+        a["size"].as_u64().unwrap_or(0),
+    ))
+}
+
+fn resolve_redis(c: &Client, req: Option<&str>) -> Result<Resolved> {
+    let base = "https://api.github.com/repos/redis-windows/redis-windows/releases";
+    let url = match req {
+        None => format!("{base}/latest"),
+        Some(r) => format!("{base}/tags/{r}"),
+    };
+    let (version, dl, sha256, size) = pick_redis(&get_text(c, &url)?)?;
+    Ok(Resolved {
+        tool: "redis",
+        version,
+        urls: vec![dl],
+        sha256,
+        size: Some(size).filter(|s| *s > 0),
+        layout: Layout::Zip,
+    })
+}
+
+// ---------- cloudflared ----------
+
+fn resolve_cloudflared(c: &Client, req: Option<&str>) -> Result<Resolved> {
+    let base = "https://api.github.com/repos/cloudflare/cloudflared/releases";
+    let url = match req {
+        None => format!("{base}/latest"),
+        Some(r) => format!("{base}/tags/{r}"),
+    };
+    let v: Value = serde_json::from_str(&get_text(c, &url)?).context("parsing GitHub release")?;
+    let tag = v["tag_name"].as_str().context("no tag_name")?;
+    if !tag.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        bail!("unexpected release name '{tag}'");
+    }
+    let a = v["assets"]
+        .as_array()
+        .and_then(|a| {
+            a.iter()
+                .find(|x| x["name"] == "cloudflared-windows-amd64.exe")
+        })
+        .context("cloudflared-windows-amd64.exe not in release assets")?;
+    let sha = a["digest"]
+        .as_str()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .context("asset has no sha256 digest")?;
+    Ok(Resolved {
+        tool: "cloudflared",
+        version: tag.to_string(),
+        urls: vec![
+            a["browser_download_url"]
+                .as_str()
+                .context("no download url")?
+                .to_string(),
+        ],
+        sha256: sha.to_string(),
+        size: a["size"].as_u64().filter(|s| *s > 0),
+        layout: Layout::File("cloudflared.exe"),
+    })
+}
+
 // ---------- Mailpit ----------
 
 pub fn pick_mailpit(json: &str) -> Result<(String, String, String, u64)> {
@@ -741,6 +947,20 @@ mod tests {
         assert!(pick_postgres(&found, Some("17")).is_err());
         assert!(pick_postgres(&[], None).is_err());
         assert!(scan_edb_page("<html>nothing here</html>").is_empty());
+    }
+
+    #[test]
+    fn redis_digest() {
+        let j = r#"{"tag_name":"8.12.2","assets":[
+          {"name":"Redis-8.12.2-Windows-x64-cygwin.zip","digest":"sha256:00"},
+          {"name":"Redis-8.12.2-Windows-x64-msys2.zip","digest":"sha256:885b","size":16070695,
+           "browser_download_url":"https://example.invalid/r.zip"}]}"#;
+        let (v, _, sha, size) = pick_redis(j).unwrap();
+        assert_eq!(
+            (v.as_str(), sha.as_str(), size),
+            ("8.12.2", "885b", 16070695)
+        );
+        assert!(pick_redis(r#"{"tag_name":"../x","assets":[]}"#).is_err());
     }
 
     #[test]

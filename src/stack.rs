@@ -5,7 +5,7 @@
 
 use crate::error::coded;
 use crate::proc::{self, Supervisor, Svc};
-use crate::{config, db, hosts, install, paths, services, tls, webconf};
+use crate::{config, db, hosts, install, paths, services, share, tls, webconf};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -92,6 +92,19 @@ fn nginx_signal(exe: &Path, home: &Path, signal: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Makes a running nginx read its config again.
+pub(crate) fn reload_nginx(home: &Path, sup: &Supervisor) -> Result<()> {
+    match sup.running(NGINX)? {
+        Some(svc) => nginx_signal(Path::new(&svc.exe), home, "reload"),
+        None => Ok(()),
+    }
+}
+
+/// Is any php worker of this site alive?
+pub(crate) fn site_up(sup: &Supervisor, domain: &str) -> Result<bool> {
+    Ok(project_workers(sup, domain)?.iter().any(|(_, up)| *up))
 }
 
 /// True once nginx on 127.0.0.1:80 answers for `domain` from the config we just wrote. `nginx -s reload`
@@ -200,6 +213,7 @@ pub fn site_state(
 
 // ---------- up ----------
 
+/// The project of the current folder.
 fn up_impl(link: bool) -> Result<(Value, String)> {
     let path = config::find_file().ok_or_else(|| {
         crate::error::Coded::new(
@@ -207,7 +221,12 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
             format!("no {} found; run `litenv init` first", config::FILE_NAME),
         )
     })?;
-    let project = config::load(&path)?;
+    up_file(&path, link)
+}
+
+/// Starts the project whose litenv.toml is `path`. The caller holds the lock.
+pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
+    let project = config::load(path)?;
     let dir = path.parent().context("project folder")?.to_path_buf();
     let domain = project.domain.clone();
     let home = paths::home()?;
@@ -256,6 +275,9 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
         }
     }
 
+    if let Some(why) = webconf::php_problem(&php_dir, &tls::system32("")) {
+        bail!("{why}");
+    }
     if let Err(e) = webconf::ensure_ca_bundle(&home) {
         eprintln!("warning: no CA bundle ({e:#}); HTTPS calls made by PHP will fail");
     }
@@ -290,6 +312,11 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
     };
     let mail = if services::wants_mail(&project) {
         Some(services::start_mail(&home, &sup)?)
+    } else {
+        None
+    };
+    let redis = if services::wants_redis(&project) {
+        Some(services::start_redis(&home, &sup)?)
     } else {
         None
     };
@@ -334,6 +361,7 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
         tls: leaf.as_ref().ok().map(|l| (HTTPS_PORT, l)),
     };
     let (_, vhost) = webconf::write_nginx(&home, &nginx_dir, &site)?;
+    share::restore(&home, &sup, &domain, &vhost)?;
     if let Err(e) = webconf::nginx_test(&nginx_exe, &home) {
         // A bad vhost left in sites/ would break nginx for every other project.
         let _ = fs::remove_file(vhost);
@@ -465,6 +493,9 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
             "ui": format!("http://127.0.0.1:{}", services::MAIL_UI_PORT),
             "pid": svc.pid,
         })),
+        "redis": redis.as_ref().map(|(svc, _)| json!({
+            "host": "127.0.0.1", "port": services::REDIS_PORT, "pid": svc.pid,
+        })),
         "processes": running.iter().map(|p| json!({
             "name": p.svc.name, "pid": p.svc.pid, "command": p.command, "running": p.running,
             "log": p.log_tail,
@@ -487,6 +518,12 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
             "\n  mail: smtp 127.0.0.1:{}, inbox http://127.0.0.1:{}",
             services::SMTP_PORT,
             services::MAIL_UI_PORT
+        ));
+    }
+    if redis.is_some() {
+        human.push_str(&format!(
+            "\n  redis: 127.0.0.1:{} (no password)",
+            services::REDIS_PORT
         ));
     }
     for p in &running {
@@ -575,6 +612,7 @@ fn drop_dead_sites(sup: &Supervisor, sites: &Path, keep: Option<&str>) -> Result
         for (s, _) in workers {
             sup.stop(&s.name, None, Duration::ZERO)?;
         }
+        share::stop_tunnel(&paths::home()?, sup, domain)?;
         let _ = fs::remove_file(&file);
     }
     Ok(())
@@ -609,6 +647,10 @@ fn stop_site(sup: &Supervisor, sites: &Path, domain: &str, grace: Duration) -> R
         }
     }
     let _ = fs::remove_file(sites.join(format!("{domain}.conf")));
+    // A public address must not outlive its site.
+    if share::stop_tunnel(&paths::home()?, sup, domain)? {
+        stopped.push(share::service_name(domain));
+    }
     Ok(stopped)
 }
 
@@ -627,6 +669,11 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
         for (s, _) in sup.list()? {
             if s.name.starts_with("php-") && sup.stop(&s.name, None, grace)? {
                 stopped.push(s.name);
+            }
+        }
+        for domain in share::shared(&sup)? {
+            if share::stop_tunnel(&home, &sup, &domain)? {
+                stopped.push(share::service_name(&domain));
             }
         }
         for f in site_files(&sites) {
@@ -670,6 +717,9 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
     if site_files(&sites).is_empty() {
         if sup.stop(services::MAILPIT, None, grace)? {
             stopped.push(services::MAILPIT.to_string());
+        }
+        if services::stop_redis(&sup)? {
+            stopped.push(services::REDIS.to_string());
         }
         for engine in db::Engine::ALL {
             if db::stop(&home, &sup, engine)? {
