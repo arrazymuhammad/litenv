@@ -1,6 +1,7 @@
 //! M4b: `litenv run` and `litenv env`. Puts the runtimes this project chose in front of PATH, without
 //! installing anything system-wide.
 
+use crate::error::coded;
 use crate::{config, install, paths, webconf};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
@@ -82,7 +83,10 @@ pub fn resolve() -> Result<Runtime> {
         let want = pinned(project, tool);
         let Some(version) = install::installed_newest(tool, want)? else {
             if let Some(v) = want {
-                bail!("{tool} {v} is not installed. Fix: litenv install {tool} {v}");
+                coded!(
+                    NOT_INSTALLED,
+                    "{tool} {v} is not installed. Fix: litenv install {tool} {v}"
+                );
             }
             continue;
         };
@@ -114,7 +118,10 @@ pub fn resolve() -> Result<Runtime> {
         rt.path.push(composer_shim(&home, &php, &phar)?);
     }
     if rt.tools.is_empty() {
-        bail!("no runtimes installed yet. Fix: litenv install php 8.4");
+        coded!(
+            NOT_INSTALLED,
+            "no runtimes installed yet. Fix: litenv install php 8.4"
+        );
     }
     // corepack (pnpm, yarn) otherwise stops to ask before downloading.
     rt.env

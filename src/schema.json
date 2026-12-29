@@ -1,0 +1,1206 @@
+{
+ "error": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": false
+   },
+   "error": {
+    "type": "string"
+   },
+   "code": {
+    "enum": [
+     "not_installed",
+     "port_in_use",
+     "no_project",
+     "needs_confirmation",
+     "not_found",
+     "failed"
+    ]
+   }
+  },
+  "required": [
+   "ok",
+   "error",
+   "code"
+  ]
+ },
+ "doctor": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "type": "boolean"
+   },
+   "checks": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string"
+      },
+      "ok": {
+       "type": "boolean"
+      },
+      "detail": {
+       "type": "string"
+      },
+      "fix": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "ok",
+      "detail"
+     ]
+    }
+   },
+   "fixes": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string"
+      },
+      "ok": {
+       "type": "boolean"
+      },
+      "detail": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "ok",
+      "detail"
+     ]
+    }
+   }
+  },
+  "required": [
+   "ok",
+   "checks",
+   "fixes"
+  ]
+ },
+ "status": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "home": {
+    "type": "string"
+   },
+   "home_exists": {
+    "type": "boolean"
+   },
+   "installed": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "tool": {
+       "type": "string"
+      },
+      "version": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "tool",
+      "version"
+     ]
+    }
+   },
+   "project": {
+    "anyOf": [
+     {
+      "type": "object"
+     },
+     {
+      "type": "null"
+     }
+    ]
+   }
+  },
+  "required": [
+   "ok",
+   "home",
+   "home_exists",
+   "installed",
+   "project"
+  ]
+ },
+ "install --list": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "tools": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string"
+      },
+      "about": {
+       "type": "string"
+      },
+      "verified_by": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "about",
+      "verified_by"
+     ]
+    }
+   }
+  },
+  "required": [
+   "ok",
+   "tools"
+  ]
+ },
+ "install": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "tool": {
+    "type": "string"
+   },
+   "version": {
+    "type": "string"
+   },
+   "path": {
+    "type": "string"
+   },
+   "already_installed": {
+    "type": "boolean"
+   },
+   "dry_run": {
+    "type": "boolean"
+   },
+   "source": {
+    "type": "string"
+   },
+   "sha256": {
+    "type": "string"
+   },
+   "downloaded_bytes": {
+    "type": "integer"
+   }
+  },
+  "required": [
+   "ok",
+   "tool",
+   "version",
+   "path",
+   "already_installed",
+   "dry_run",
+   "source",
+   "sha256",
+   "downloaded_bytes"
+  ]
+ },
+ "uninstall": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "tool": {
+    "type": "string"
+   },
+   "version": {
+    "type": "string"
+   },
+   "path": {
+    "type": "string"
+   },
+   "dry_run": {
+    "type": "boolean"
+   },
+   "removed": {
+    "type": "boolean"
+   }
+  },
+  "required": [
+   "ok",
+   "tool",
+   "version",
+   "path",
+   "dry_run",
+   "removed"
+  ]
+ },
+ "use": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "tool": {
+    "type": "string"
+   },
+   "version": {
+    "type": "string"
+   },
+   "file": {
+    "type": "string"
+   },
+   "installed": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   }
+  },
+  "required": [
+   "ok",
+   "tool",
+   "version",
+   "file",
+   "installed"
+  ]
+ },
+ "up": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "project": {
+    "type": "string"
+   },
+   "domain": {
+    "type": "string"
+   },
+   "url": {
+    "type": "string"
+   },
+   "php": {
+    "type": "object",
+    "properties": {
+     "version": {
+      "type": "string"
+     },
+     "workers": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "type": "string"
+        },
+        "pid": {
+         "type": "integer"
+        },
+        "port": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        }
+       },
+       "required": [
+        "name",
+        "pid",
+        "port"
+       ]
+      }
+     }
+    },
+    "required": [
+     "version",
+     "workers"
+    ]
+   },
+   "nginx": {
+    "type": "object",
+    "properties": {
+     "version": {
+      "type": "string"
+     },
+     "action": {
+      "enum": [
+       "started",
+       "reloaded"
+      ]
+     },
+     "pid": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "version",
+     "action",
+     "pid"
+    ]
+   },
+   "https": {
+    "type": "object",
+    "properties": {
+     "enabled": {
+      "type": "boolean"
+     },
+     "trusted": {
+      "type": "boolean"
+     },
+     "fix": {
+      "type": "string"
+     },
+     "reason": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "enabled",
+     "trusted"
+    ]
+   },
+   "db": {
+    "anyOf": [
+     {
+      "type": "object",
+      "properties": {
+       "engine": {
+        "type": "string"
+       },
+       "version": {
+        "type": "string"
+       },
+       "host": {
+        "type": "string"
+       },
+       "port": {
+        "type": "integer"
+       },
+       "user": {
+        "type": "string"
+       },
+       "password": {
+        "type": "string"
+       },
+       "pid": {
+        "type": "integer"
+       },
+       "action": {
+        "enum": [
+         "started",
+         "running"
+        ]
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "engine"
+      ]
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "mail": {
+    "anyOf": [
+     {
+      "type": "object",
+      "properties": {
+       "smtp": {
+        "type": "string"
+       },
+       "ui": {
+        "type": "string"
+       },
+       "pid": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "smtp",
+       "ui",
+       "pid"
+      ]
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "processes": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string"
+      },
+      "pid": {
+       "type": "integer"
+      },
+      "command": {
+       "type": "string"
+      },
+      "running": {
+       "type": "boolean"
+      },
+      "log": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "pid",
+      "command",
+      "running",
+      "log"
+     ]
+    }
+   },
+   "hosts": {
+    "type": "string"
+   },
+   "reused_php_pool": {
+    "type": "boolean"
+   }
+  },
+  "required": [
+   "ok",
+   "project",
+   "domain",
+   "url",
+   "php",
+   "nginx",
+   "https",
+   "db",
+   "mail",
+   "processes",
+   "hosts",
+   "reused_php_pool"
+  ]
+ },
+ "restart": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "project": {
+    "type": "string"
+   },
+   "domain": {
+    "type": "string"
+   },
+   "url": {
+    "type": "string"
+   },
+   "php": {
+    "type": "object",
+    "properties": {
+     "version": {
+      "type": "string"
+     },
+     "workers": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "type": "string"
+        },
+        "pid": {
+         "type": "integer"
+        },
+        "port": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        }
+       },
+       "required": [
+        "name",
+        "pid",
+        "port"
+       ]
+      }
+     }
+    },
+    "required": [
+     "version",
+     "workers"
+    ]
+   },
+   "nginx": {
+    "type": "object",
+    "properties": {
+     "version": {
+      "type": "string"
+     },
+     "action": {
+      "enum": [
+       "started",
+       "reloaded"
+      ]
+     },
+     "pid": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "version",
+     "action",
+     "pid"
+    ]
+   },
+   "https": {
+    "type": "object",
+    "properties": {
+     "enabled": {
+      "type": "boolean"
+     },
+     "trusted": {
+      "type": "boolean"
+     },
+     "fix": {
+      "type": "string"
+     },
+     "reason": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "enabled",
+     "trusted"
+    ]
+   },
+   "db": {
+    "anyOf": [
+     {
+      "type": "object",
+      "properties": {
+       "engine": {
+        "type": "string"
+       },
+       "version": {
+        "type": "string"
+       },
+       "host": {
+        "type": "string"
+       },
+       "port": {
+        "type": "integer"
+       },
+       "user": {
+        "type": "string"
+       },
+       "password": {
+        "type": "string"
+       },
+       "pid": {
+        "type": "integer"
+       },
+       "action": {
+        "enum": [
+         "started",
+         "running"
+        ]
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "engine"
+      ]
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "mail": {
+    "anyOf": [
+     {
+      "type": "object",
+      "properties": {
+       "smtp": {
+        "type": "string"
+       },
+       "ui": {
+        "type": "string"
+       },
+       "pid": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "smtp",
+       "ui",
+       "pid"
+      ]
+     },
+     {
+      "type": "null"
+     }
+    ]
+   },
+   "processes": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string"
+      },
+      "pid": {
+       "type": "integer"
+      },
+      "command": {
+       "type": "string"
+      },
+      "running": {
+       "type": "boolean"
+      },
+      "log": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "pid",
+      "command",
+      "running",
+      "log"
+     ]
+    }
+   },
+   "hosts": {
+    "type": "string"
+   },
+   "reused_php_pool": {
+    "type": "boolean"
+   }
+  },
+  "required": [
+   "ok",
+   "project",
+   "domain",
+   "url",
+   "php",
+   "nginx",
+   "https",
+   "db",
+   "mail",
+   "processes",
+   "hosts",
+   "reused_php_pool"
+  ]
+ },
+ "down": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "stopped": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
+   "nginx": {
+    "type": "string"
+   },
+   "unlinked": {
+    "type": "boolean"
+   }
+  },
+  "required": [
+   "ok",
+   "stopped",
+   "nginx",
+   "unlinked"
+  ]
+ },
+ "ps": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "services": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string"
+      },
+      "pid": {
+       "type": "integer"
+      },
+      "port": {
+       "type": [
+        "integer",
+        "null"
+       ]
+      },
+      "running": {
+       "type": "boolean"
+      },
+      "started": {
+       "type": "integer"
+      },
+      "exe": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "pid",
+      "port",
+      "running",
+      "started",
+      "exe"
+     ]
+    }
+   }
+  },
+  "required": [
+   "ok",
+   "services"
+  ]
+ },
+ "trust": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "ca": {
+    "type": "string"
+   },
+   "file": {
+    "type": "string"
+   },
+   "already_trusted": {
+    "type": "boolean"
+   }
+  },
+  "required": [
+   "ok",
+   "ca",
+   "file",
+   "already_trusted"
+  ]
+ },
+ "untrust": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "removed": {
+    "type": "boolean"
+   },
+   "ca": {
+    "type": [
+     "string",
+     "null"
+    ]
+   }
+  },
+  "required": [
+   "ok",
+   "removed",
+   "ca"
+  ]
+ },
+ "env": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "path": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
+   "env": {
+    "type": "object"
+   },
+   "tools": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "tool": {
+       "type": "string"
+      },
+      "version": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "tool",
+      "version"
+     ]
+    }
+   }
+  },
+  "required": [
+   "ok",
+   "path",
+   "env",
+   "tools"
+  ]
+ },
+ "mcp --install": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "client": {
+    "type": "string"
+   },
+   "file": {
+    "type": "string"
+   },
+   "dry_run": {
+    "type": "boolean"
+   }
+  },
+  "required": [
+   "ok",
+   "client",
+   "file",
+   "dry_run"
+  ]
+ },
+ "db create": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "database": {
+    "type": "string"
+   },
+   "created": {
+    "type": "boolean"
+   },
+   "env_written": {
+    "type": "boolean"
+   },
+   "engine": {
+    "enum": [
+     "mariadb",
+     "postgres"
+    ]
+   },
+   "server": {
+    "enum": [
+     "started",
+     "running"
+    ]
+   }
+  },
+  "required": [
+   "ok",
+   "database",
+   "created",
+   "env_written",
+   "engine",
+   "server"
+  ]
+ },
+ "db drop": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "database": {
+    "type": "string"
+   },
+   "dropped": {
+    "type": "boolean"
+   },
+   "engine": {
+    "enum": [
+     "mariadb",
+     "postgres"
+    ]
+   },
+   "server": {
+    "enum": [
+     "started",
+     "running"
+    ]
+   }
+  },
+  "required": [
+   "ok",
+   "database",
+   "dropped",
+   "engine",
+   "server"
+  ]
+ },
+ "db list": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "databases": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
+   "engine": {
+    "enum": [
+     "mariadb",
+     "postgres"
+    ]
+   },
+   "server": {
+    "enum": [
+     "started",
+     "running"
+    ]
+   }
+  },
+  "required": [
+   "ok",
+   "databases",
+   "engine",
+   "server"
+  ]
+ },
+ "db backup": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "database": {
+    "type": "string"
+   },
+   "file": {
+    "type": "string"
+   },
+   "bytes": {
+    "type": "integer"
+   },
+   "engine": {
+    "enum": [
+     "mariadb",
+     "postgres"
+    ]
+   },
+   "server": {
+    "enum": [
+     "started",
+     "running"
+    ]
+   }
+  },
+  "required": [
+   "ok",
+   "database",
+   "file",
+   "bytes",
+   "engine",
+   "server"
+  ]
+ },
+ "db restore": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "database": {
+    "type": "string"
+   },
+   "file": {
+    "type": "string"
+   },
+   "created": {
+    "type": "boolean"
+   },
+   "tables": {
+    "type": "integer"
+   },
+   "engine": {
+    "enum": [
+     "mariadb",
+     "postgres"
+    ]
+   },
+   "server": {
+    "enum": [
+     "started",
+     "running"
+    ]
+   }
+  },
+  "required": [
+   "ok",
+   "database",
+   "file",
+   "created",
+   "tables",
+   "engine",
+   "server"
+  ]
+ },
+ "import": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "applied": {
+    "type": "boolean"
+   },
+   "projects": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string"
+      },
+      "path": {
+       "type": "string"
+      },
+      "action": {
+       "enum": [
+        "skipped",
+        "would write",
+        "written"
+       ]
+      },
+      "note": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "name",
+      "path",
+      "action",
+      "note"
+     ]
+    }
+   },
+   "databases": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "database": {
+       "type": "string"
+      },
+      "ok": {
+       "type": "boolean"
+      },
+      "file": {
+       "type": "string"
+      },
+      "error": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "database",
+      "ok",
+      "file"
+     ]
+    }
+   }
+  },
+  "required": [
+   "ok",
+   "applied",
+   "projects",
+   "databases"
+  ]
+ },
+ "autostart": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "registered": {
+    "type": "boolean"
+   },
+   "projects": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   }
+  },
+  "required": [
+   "ok",
+   "registered",
+   "projects"
+  ]
+ },
+ "purge": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "applied": {
+    "type": "boolean"
+   },
+   "folders": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
+   "hosts": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
+   "ca_trusted": {
+    "type": "boolean"
+   },
+   "login_entry": {
+    "type": "boolean"
+   }
+  },
+  "required": [
+   "ok",
+   "applied",
+   "folders",
+   "hosts",
+   "ca_trusted",
+   "login_entry"
+  ]
+ }
+}

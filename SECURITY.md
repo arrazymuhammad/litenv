@@ -1,0 +1,17 @@
+# Security
+
+## Reporting
+Please report a vulnerability privately through GitHub's "Report a vulnerability" button on this
+repository, not in a public issue.
+
+## What LitEnv touches
+- **Downloads:** only from each vendor's own site over HTTPS, accepted only if the SHA-256 matches the
+  vendor's published value (nginx: a hash reviewed and pinned in the source, see `docs/PINNING.md`).
+- **Administrator:** only to edit the hosts file, through a UAC prompt. Lines it adds end in `# litenv`.
+- **Certificates:** one CA per LitEnv home, restricted by name constraint to `.test`, added to your user
+  store only when you run `litenv trust`. Its key is readable by your account only.
+- **Network:** every server it starts listens on 127.0.0.1.
+- **Databases:** the admin account has **no password**. Any program running on your PC can read them. Do
+  not keep real data there.
+- **Project files:** `litenv.toml` can start programs (`[processes]`) and set PHP options. Read it before
+  running `litenv up` in a project you got from someone else.

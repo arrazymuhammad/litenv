@@ -2,6 +2,7 @@
 //! first when needed. Nothing here prompts; anything that destroys data needs `--yes`.
 
 use crate::db::{self, Engine, Started};
+use crate::error::coded;
 use crate::proc::Supervisor;
 use crate::{config, dotenv, paths};
 use anyhow::{Context, Result, bail};
@@ -175,7 +176,7 @@ impl Server {
             );
         }
         if !self.exists(name)? {
-            bail!("no database named {name}. Fix: litenv db list");
+            coded!(NOT_FOUND, "no database named {name}. Fix: litenv db list");
         }
         if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
             fs::create_dir_all(dir)?;
@@ -376,7 +377,8 @@ pub fn run_action(action: Action, engine: Option<&str>, json_out: bool) -> Resul
         Action::Drop { name, yes } => {
             check_name(e, &name)?;
             if !yes && db.exists(&name)? {
-                bail!(
+                coded!(
+                    NEEDS_CONFIRMATION,
                     "dropping {name} destroys its data. Back it up with `litenv db backup {name}`, then run again with --yes"
                 );
             }
@@ -411,7 +413,8 @@ pub fn run_action(action: Action, engine: Option<&str>, json_out: bool) -> Resul
             }
             let created = db.create(&name)?;
             if !created && !yes && db.table_count(&name)? > 0 {
-                bail!(
+                coded!(
+                    NEEDS_CONFIRMATION,
                     "{name} already has tables, which a restore overwrites. Back it up first, then run again with --yes"
                 );
             }

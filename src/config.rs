@@ -1,3 +1,4 @@
+use crate::error::coded;
 use crate::paths;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -113,8 +114,12 @@ pub fn check_domain(domain: &str) -> Result<()> {
 }
 
 pub fn load_current() -> Result<Project> {
-    let path =
-        find_file().with_context(|| format!("no {FILE_NAME} found; run `litenv init` first"))?;
+    let path = find_file().ok_or_else(|| {
+        crate::error::Coded::new(
+            crate::error::NO_PROJECT,
+            format!("no {FILE_NAME} found; run `litenv init` first"),
+        )
+    })?;
     load(&path)
 }
 
@@ -188,12 +193,19 @@ pub fn set_tool_version(text: &str, tool: &str, version: &str) -> Result<String>
 
 /// `litenv use <tool> <version>`: pick the version for the current project.
 pub fn use_version(tool: &str, version: &str, json: bool) -> Result<()> {
-    let file =
-        find_file().with_context(|| format!("no {FILE_NAME} found; run `litenv init` first"))?;
+    let file = find_file().ok_or_else(|| {
+        crate::error::Coded::new(
+            crate::error::NO_PROJECT,
+            format!("no {FILE_NAME} found; run `litenv init` first"),
+        )
+    })?;
     let tool = crate::registry::find_tool(tool)?.name;
     let installed = crate::install::installed_matching(tool, version)?;
     if installed.is_empty() {
-        bail!("{tool} {version} is not installed. Run `litenv install {tool} {version}` first");
+        coded!(
+            NOT_INSTALLED,
+            "{tool} {version} is not installed. Run `litenv install {tool} {version}` first"
+        );
     }
     let text =
         std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;

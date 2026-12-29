@@ -7,7 +7,7 @@ It is designed to be driven by both humans and AI agents.
 
 - Every command is non-interactive. Nothing ever waits on a prompt.
 - Commands that report state accept `--json` and print exactly one JSON object on stdout.
-  On failure with `--json`: `{"ok": false, "error": "..."}` and exit code 1.
+  On failure with `--json`: `{"ok": false, "error": "...", "code": "..."}` and exit code 1. Codes: `not_installed`, `port_in_use`, `no_project`, `needs_confirmation`, `not_found`, `failed`. `litenv schema [command]` prints the JSON Schema of each output; update `src/schema.json` when an output changes.
 - Exit codes: `0` ok, `1` error, `2` checks ran but something is wrong (`doctor`).
 - Errors say what to do next (the `fix` field in `doctor`).
 - Per-project config lives in `litenv.toml` (found by walking up from the cwd). Edit the file, then run the command again. `[php]` takes `version`, `workers`, `extensions = ["ldap"]` and `ini = { memory_limit = "1G" }`; `[db]` takes `engine`, `version`, `write_env`; `[tools]` pins other runtimes (`node = "24"`); `[processes] queue = "php artisan queue:work"` runs next to the site (logs: `litenv logs proc-<domain>-<name>`); `[services] mailpit = true` catches mail.
@@ -34,6 +34,8 @@ It is designed to be driven by both humans and AI agents.
 | `litenv run <cmd> [args]`, `litenv env [--shell powershell\|cmd\|bash] [--json]` | the project's PHP (with its `php.ini`), the other runtimes and database clients in front of PATH; `run` returns the command's exit code. Nothing is installed system-wide |
 | `litenv mcp`, `litenv mcp --install claude-code\|cursor\|vscode [--dry-run]` | MCP server over stdio with the same operations as tools (no CA trust); `--install` writes the client's project config |
 | `litenv doctor [--json] [--fix]` |  also checks the project's tools and dead services; `--fix` installs the tools and clears dead records |
+| `litenv import laragon [--root C:\laragon] [--apply] [--databases] [--json]` | plan (or write) a `litenv.toml` per Laragon project; `--databases` dumps the running MySQL. Laragon's files are only read |
+| `litenv autostart enable\|disable\|status`, `litenv purge [--yes] [--data]` | start this project at Windows login; remove services, hosts entries, CA and files (plan only without `--yes`; databases kept without `--data`) |
 | `litenv link [--dry-run]` | add `127.0.0.1 <domain> # litenv` to the hosts file (needs Administrator) |
 | `litenv unlink [--dry-run]` | remove that line |
 

@@ -3,6 +3,7 @@
 //!
 //! Nothing restarts a process that exits: `litenv ps` shows it, `litenv up` starts it again.
 
+use crate::error::coded;
 use crate::proc::{self, Supervisor, Svc};
 use crate::{config, install, runtime, stack};
 use anyhow::{Context, Result, bail};
@@ -175,11 +176,17 @@ pub fn start_mail(home: &Path, sup: &Supervisor) -> Result<(Svc, bool)> {
         return Ok((svc, false));
     }
     let Some(version) = install::installed_newest(MAILPIT, None)? else {
-        bail!("mailpit is not installed. Fix: litenv install mailpit");
+        coded!(
+            NOT_INSTALLED,
+            "mailpit is not installed. Fix: litenv install mailpit"
+        );
     };
     for port in [SMTP_PORT, MAIL_UI_PORT] {
         if stack::port_busy(port) {
-            bail!("port {port} (mailpit) is already in use; stop what holds it and try again");
+            coded!(
+                PORT_IN_USE,
+                "port {port} (mailpit) is already in use; stop what holds it and try again"
+            );
         }
     }
     let exe = install::install_dir(MAILPIT, &version)?.join("mailpit.exe");

@@ -212,6 +212,21 @@ fn apply(action: Action, domain: &str) -> Result<()> {
     Ok(())
 }
 
+/// Domains LitEnv added to the hosts file (lines carrying our mark).
+fn marked_domains(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| {
+            let mut words = l.split_whitespace();
+            let (ip, domain) = (words.next()?, words.next()?);
+            (ip == "127.0.0.1" && l.trim() == line_for(domain)).then(|| domain.to_string())
+        })
+        .collect()
+}
+
+pub fn linked_domains() -> Result<Vec<String>> {
+    Ok(marked_domains(&read_hosts()?))
+}
+
 /// Silent link/unlink for `up`/`down`. Returns true if the hosts file had to change.
 pub fn ensure(add: bool, domain: &str) -> Result<bool> {
     config::check_domain(domain)?;
@@ -229,4 +244,15 @@ pub fn link(dry_run: bool) -> Result<()> {
 
 pub fn unlink(dry_run: bool) -> Result<()> {
     run(Action::Remove, dry_run)
+}
+
+#[cfg(test)]
+mod marked_tests {
+    use super::*;
+
+    #[test]
+    fn only_our_lines_are_listed() {
+        let t = "127.0.0.1 localhost\n127.0.0.1 a.test # litenv\n127.0.0.1 b.test # laragon magic!\n# 127.0.0.1 c.test # litenv\n";
+        assert_eq!(marked_domains(t), ["a.test"]);
+    }
 }

@@ -248,34 +248,44 @@ pub fn trust(json: bool) -> Result<()> {
     Ok(())
 }
 
+/// Remove the CA from the trusted roots if it is there. Returns whether it was.
+pub fn remove_trust(home: &Path) -> Result<bool> {
+    let Some(ca) = load_ca(home)? else {
+        return Ok(false);
+    };
+    if !is_trusted(&ca)? {
+        return Ok(false);
+    }
+    let out = run(
+        "certutil.exe",
+        &[
+            "-delstore".as_ref(),
+            "-user".as_ref(),
+            "Root".as_ref(),
+            ca.name.as_ref(),
+        ],
+    )?;
+    if is_trusted(&ca)? {
+        bail!(
+            "the CA is still trusted (was the Windows dialog cancelled?).\n{}",
+            said(&out)
+        );
+    }
+    Ok(true)
+}
+
 /// `litenv untrust`: remove the CA from the trusted roots. The files stay, so `trust` reuses the same CA.
 pub fn untrust(json: bool) -> Result<()> {
     let home = crate::paths::home()?;
     let ca = load_ca(&home)?;
-    let mut removed = false;
-    if let Some(ca) = &ca
-        && is_trusted(ca)?
-    {
-        if !json {
-            println!("Windows will ask you to confirm removing '{}'.", ca.name);
-        }
-        let out = run(
-            "certutil.exe",
-            &[
-                "-delstore".as_ref(),
-                "-user".as_ref(),
-                "Root".as_ref(),
-                ca.name.as_ref(),
-            ],
-        )?;
-        if is_trusted(ca)? {
-            bail!(
-                "the CA is still trusted (was the Windows dialog cancelled?).\n{}",
-                said(&out)
-            );
-        }
-        removed = true;
+    let trusted = match &ca {
+        Some(ca) => is_trusted(ca)?,
+        None => false,
+    };
+    if trusted && !json {
+        println!("Windows will ask you to confirm removing the LitEnv CA.");
     }
+    let removed = remove_trust(&home)?;
     if json {
         println!(
             "{}",

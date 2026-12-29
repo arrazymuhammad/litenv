@@ -3,7 +3,9 @@ mod db;
 mod dbcmd;
 mod doctor;
 mod dotenv;
+mod error;
 mod hosts;
+mod import;
 mod install;
 mod mcp;
 mod paths;
@@ -11,8 +13,10 @@ mod proc;
 mod registry;
 mod runtime;
 mod runtimes;
+mod schema;
 mod services;
 mod stack;
+mod system;
 mod tls;
 mod webconf;
 
@@ -180,6 +184,44 @@ enum Command {
         #[arg(short, long)]
         follow: bool,
     },
+    /// Bring projects over from another tool: `litenv import laragon`
+    Import {
+        /// laragon
+        #[arg(value_parser = ["laragon"])]
+        source: String,
+        /// The Laragon folder
+        #[arg(long, default_value = r"C:\laragon")]
+        root: std::path::PathBuf,
+        /// Write litenv.toml files (without it, only show the plan)
+        #[arg(long)]
+        apply: bool,
+        /// Also dump the databases of the running MySQL
+        #[arg(long)]
+        databases: bool,
+        #[arg(long, default_value_t = 3306)]
+        port: u16,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start projects when you log in to Windows
+    Autostart {
+        #[command(subcommand)]
+        action: system::Autostart,
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// Remove LitEnv's services, hosts entries, CA and files (shows the plan without --yes)
+    Purge {
+        #[arg(long)]
+        yes: bool,
+        /// Also delete databases and backups
+        #[arg(long)]
+        data: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// JSON Schema of a --json output, e.g. `litenv schema db create` (none: all of them)
+    Schema { command: Vec<String> },
     /// Internal: elevated hosts-file edit started by link/unlink after the UAC prompt
     #[command(hide = true)]
     HostsApply { action: String, domain: String },
@@ -203,12 +245,19 @@ fn main() {
             | Command::Db { json: true, .. }
             | Command::Env { json: true, .. }
             | Command::Mcp { json: true, .. }
+            | Command::Autostart { json: true, .. }
+            | Command::Purge { json: true, .. }
+            | Command::Import { json: true, .. }
     );
     if let Err(e) = run(cli) {
         if json {
             println!(
                 "{}",
-                serde_json::json!({ "ok": false, "error": format!("{e:#}") })
+                serde_json::json!({
+                    "ok": false,
+                    "error": format!("{e:#}"),
+                    "code": error::code_of(&e),
+                })
             );
         } else {
             eprintln!("error: {e:#}");
@@ -254,6 +303,25 @@ fn run(cli: Cli) -> Result<()> {
         Command::Down { all, unlink, json } => stack::down(all, unlink, json),
         Command::Restart { no_hosts, json } => stack::restart(!no_hosts, json),
         Command::Ps { json } => stack::ps(json),
+        Command::Import {
+            source: _,
+            root,
+            apply,
+            databases,
+            port,
+            json,
+        } => import::laragon(
+            import::Options {
+                root,
+                apply,
+                databases,
+                port,
+            },
+            json,
+        ),
+        Command::Autostart { action, json } => system::autostart(action, json),
+        Command::Purge { yes, data, json } => system::purge(yes, data, json),
+        Command::Schema { command } => schema::run(&command),
         Command::Mcp {
             install,
             dry_run,

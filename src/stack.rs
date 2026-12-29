@@ -3,6 +3,7 @@
 //!
 //! Services: one shared `nginx`, and per project a pool of `php-<domain>-<n>` php-cgi processes.
 
+use crate::error::coded;
 use crate::proc::{self, Supervisor, Svc};
 use crate::{config, db, hosts, install, paths, services, tls, webconf};
 use anyhow::{Context, Result, bail};
@@ -65,7 +66,10 @@ fn tool(name: &str, req: Option<&str>) -> Result<(String, PathBuf)> {
         }
         None => {
             let r = req.map(|r| format!(" {r}")).unwrap_or_default();
-            bail!("{name}{r} is not installed. Fix: litenv install {name}{r}")
+            coded!(
+                NOT_INSTALLED,
+                "{name}{r} is not installed. Fix: litenv install {name}{r}"
+            )
         }
     }
 }
@@ -173,8 +177,12 @@ fn https_leaf(home: &Path, sup: &Supervisor, domain: &str) -> Result<tls::Leaf, 
 // ---------- up ----------
 
 fn up_impl(link: bool) -> Result<(Value, String)> {
-    let path = config::find_file()
-        .with_context(|| format!("no {} found; run `litenv init` first", config::FILE_NAME))?;
+    let path = config::find_file().ok_or_else(|| {
+        crate::error::Coded::new(
+            crate::error::NO_PROJECT,
+            format!("no {} found; run `litenv init` first", config::FILE_NAME),
+        )
+    })?;
     let project = config::load(&path)?;
     let dir = path.parent().context("project folder")?.to_path_buf();
     let domain = project.domain.clone();
@@ -195,7 +203,8 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
             .map_or("another program".to_string(), |(pid, name)| {
                 format!("{name} (PID {pid})")
             });
-        bail!(
+        coded!(
+            PORT_IN_USE,
             "port {HTTP_PORT} is already in use by {who}, so nginx cannot start. \
              Stop it (Laragon, IIS, Apache?) and run `litenv up` again; `litenv doctor` lists every port"
         );
@@ -553,6 +562,11 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
         format!("down: stopped {}; nginx {nginx}", stopped.join(", "))
     };
     Ok((value, human))
+}
+
+/// `down --all` without printing, for `purge`.
+pub fn stop_everything() -> Result<()> {
+    down_impl(true, false).map(|_| ())
 }
 
 pub fn down(all: bool, unlink: bool, json: bool) -> Result<()> {

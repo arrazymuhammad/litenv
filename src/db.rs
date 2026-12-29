@@ -4,6 +4,7 @@
 //! servers are not reachable from other machines. Data lives in `data/<engine>/<series>` and is never
 //! deleted here.
 
+use crate::error::coded;
 use crate::proc::{self, Supervisor, Svc};
 use crate::{install, stack, webconf};
 use anyhow::{Context, Result, bail};
@@ -255,7 +256,10 @@ pub fn start(home: &Path, sup: &Supervisor, engine: Engine, req: Option<&str>) -
     let name = engine.name();
     let Some(version) = install::installed_newest(name, req)? else {
         let r = req.map(|r| format!(" {r}")).unwrap_or_default();
-        bail!("{name}{r} is not installed. Fix: litenv install {name}{r}");
+        coded!(
+            NOT_INSTALLED,
+            "{name}{r} is not installed. Fix: litenv install {name}{r}"
+        );
     };
 
     if let Some(svc) = sup.running(name)? {
@@ -280,7 +284,10 @@ pub fn start(home: &Path, sup: &Supervisor, engine: Engine, req: Option<&str>) -
             .map_or("another program".to_string(), |(pid, name)| {
                 format!("{name} (PID {pid})")
             });
-        bail!("port {port} is already in use by {who}; stop it and try again");
+        coded!(
+            PORT_IN_USE,
+            "port {port} is already in use by {who}; stop it and try again"
+        );
     }
 
     let bin = install::install_dir(name, &version)?.join("bin");
