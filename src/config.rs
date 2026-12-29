@@ -195,6 +195,7 @@ pub fn init(force: bool) -> Result<()> {
         services: None,
     };
     std::fs::write(&target, toml::to_string_pretty(&project)?)?;
+    crate::projects::remember(&paths::home()?, &cwd)?;
     println!(
         "created {}\n  http://{} serves \"{}\" with PHP {php}",
         target.display(),

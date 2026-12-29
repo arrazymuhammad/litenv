@@ -1,4 +1,4 @@
-//! things that touch the Windows account: start projects at login, and remove LitEnv's traces.
+//! Things that touch the Windows account: start projects at login, and remove LitEnv's traces.
 
 use crate::{config, hosts, paths, stack, tls};
 use anyhow::{Context, Result, bail};

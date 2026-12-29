@@ -1,4 +1,4 @@
-//! M4b: `litenv run` and `litenv env`. Puts the runtimes this project chose in front of PATH, without
+//! `litenv run` and `litenv env`. Puts the runtimes this project chose in front of PATH, without
 //! installing anything system-wide.
 
 use crate::error::coded;

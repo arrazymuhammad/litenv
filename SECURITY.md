@@ -11,6 +11,9 @@ repository, not in a public issue.
 - **Certificates:** one CA per LitEnv home, restricted by name constraint to `.test`, added to your user
   store only when you run `litenv trust`. Its key is readable by your account only.
 - **Network:** every server it starts listens on 127.0.0.1.
+- **`litenv ui`:** can start programs, so it listens on 127.0.0.1 only, on a random port, and refuses every
+  call without the random key in the address it prints, and every request that comes from another site. The
+  key changes on each start. The page cannot delete a database or add a certificate.
 - **Databases:** the admin account has **no password**. Any program running on your PC can read them. Do
   not keep real data there.
 - **Project files:** `litenv.toml` can start programs (`[processes]`) and set PHP options. Read it before

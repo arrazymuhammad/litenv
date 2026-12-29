@@ -164,6 +164,40 @@ fn https_leaf(home: &Path, sup: &Supervisor, domain: &str) -> Result<tls::Leaf, 
         .map_err(|e| format!("{e:#}"))
 }
 
+/// `running`, `partial` (something the site needs has stopped) or `stopped`, with the project's services.
+pub fn site_state(
+    home: &Path,
+    sup: &Supervisor,
+    domain: &str,
+    dir: &Path,
+) -> Result<(&'static str, Vec<Value>)> {
+    let vhost = webconf::nginx_prefix(home)
+        .join("sites")
+        .join(format!("{domain}.conf"));
+    // The same domain may be up for another folder.
+    if !webconf::project_of(&vhost).is_some_and(|p| paths::same(&p, dir)) {
+        return Ok(("stopped", Vec::new()));
+    }
+    let workers = project_workers(sup, domain)?;
+    let any = workers.iter().any(|(_, up)| *up);
+    let own: Vec<(Svc, bool)> = workers
+        .into_iter()
+        .chain(services::project_processes(sup, domain)?)
+        .collect();
+    let state = if !any {
+        "stopped"
+    } else if own.iter().all(|(_, up)| *up) && sup.running(NGINX)?.is_some() {
+        "running"
+    } else {
+        "partial"
+    };
+    let list = own
+        .iter()
+        .map(|(s, up)| json!({ "name": s.name, "port": s.port, "running": up }))
+        .collect();
+    Ok((state, list))
+}
+
 // ---------- up ----------
 
 fn up_impl(link: bool) -> Result<(Value, String)> {
@@ -393,6 +427,9 @@ fn up_impl(link: bool) -> Result<(Value, String)> {
         }
     };
 
+    if let Err(e) = crate::projects::remember(&home, &dir) {
+        eprintln!("warning: could not add this project to the list ({e:#})");
+    }
     let running = services::start_processes(&sup, &dir, &domain, &processes)?;
     let trusted = leaf.is_ok()
         && tls::load_ca(&home)

@@ -490,6 +490,6 @@ mod tests {
 
     #[test]
     fn the_project_name_becomes_a_plain_identifier() {
-        assert_eq!(name_for_project("My App new"), "my_app_new");
+        assert_eq!(name_for_project("My-Shop new"), "my_shop_new");
     }
 }

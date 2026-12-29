@@ -3,11 +3,14 @@ name = "litenv"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+description = "Lightweight local PHP development environment for Windows, driven from a terminal, a browser page or an AI agent"
+repository = "https://github.com/arrazymuhammad/litenv"
 
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 dirs = "7.0.0"
+getrandom = "0.4.4"
 pem = "4.0.1"
 rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "pem", "ring"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "native-tls"] }
@@ -15,6 +18,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 time = "0.3.55"
+tiny_http = "0.12.0"
 toml = "1.2.3"
 toml_edit = "0.25.22"
 zip = "9.10.0"

@@ -1,4 +1,4 @@
-//! generated configuration for the web stack: `php.ini`, the shared `nginx.conf`, and one vhost per project.
+//! Generated configuration for the web stack: `php.ini`, the shared `nginx.conf`, and one vhost per project.
 //! Everything here is rebuilt by `litenv up`, so nothing generated is meant to be edited by hand.
 //!
 //! Values that end up inside a config file come from `litenv.toml` or from the filesystem, so they are
@@ -311,6 +311,7 @@ server {
 
     # `litenv up` polls this to know the new config is live (nginx -s reload returns before that).
     location = /__litenv/ping {
+        access_log off;
         default_type text/plain;
         return 200 "litenv-site @DOMAIN@ @STAMP@";
     }
@@ -536,12 +537,12 @@ mod tests {
     #[test]
     fn php_ini_points_at_the_ext_folder_and_lists_extensions() {
         let ini = php_ini(
-            Path::new(r"C:\Users\Jane\.litenv\bin\php\8.3.38"),
+            Path::new(r"C:\Users\K\.litenv\bin\php\8.3.38"),
             &["curl", "mbstring"],
             None,
         )
         .unwrap();
-        assert!(ini.contains(r#"extension_dir = "C:/Users/Jane/.litenv/bin/php/8.3.38/ext""#));
+        assert!(ini.contains(r#"extension_dir = "C:/Users/K/.litenv/bin/php/8.3.38/ext""#));
         assert!(ini.contains("extension=curl\nextension=mbstring\n"));
         assert!(!ini.contains("extension=gd"));
         let ini = php_ini(Path::new(r"C:\Users\José\php"), &[], None).unwrap();
@@ -805,7 +806,7 @@ mod tests {
 
     // ---- manual end-to-end check with the real PHP and nginx ----
     // Needs `litenv install php 8.3` and `litenv install nginx` in the home named by LITENV_E2E_HOME:
-    //   set LITENV_E2E_HOME=%TEMP%\litenv-m22
+    //   set LITENV_E2E_HOME=%TEMP%\litenv-test
     //   cargo test webconf::tests::e2e -- --ignored --nocapture
     #[test]
     #[ignore = "manual: needs real PHP and nginx installed, starts them on ports 8088/9101"]

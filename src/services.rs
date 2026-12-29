@@ -1,4 +1,4 @@
-//! what runs next to the web server. `[processes]` are a project's own long-running
+//! What runs next to the web server. `[processes]` are a project's own long-running
 //! commands (queue worker, scheduler, dev server); Mailpit is one shared mail catcher.
 //!
 //! Nothing restarts a process that exits: `litenv ps` shows it, `litenv up` starts it again.
@@ -100,6 +100,13 @@ fn belongs_to(service: &str, domain: Option<&str>) -> bool {
             .strip_prefix(&prefix(d))
             .is_some_and(|name| !name.contains('.')),
     }
+}
+
+/// The recorded processes of one project, running or not.
+pub fn project_processes(sup: &Supervisor, domain: &str) -> Result<Vec<(Svc, bool)>> {
+    let mut all = sup.list()?;
+    all.retain(|(s, _)| belongs_to(&s.name, Some(domain)));
+    Ok(all)
 }
 
 /// Stops the processes of one project, or of every project with `None`. Returns their names.

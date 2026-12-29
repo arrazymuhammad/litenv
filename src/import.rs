@@ -197,6 +197,7 @@ pub fn laragon(o: Options, json_out: bool) -> Result<()> {
             Some(text) if o.apply => {
                 fs::write(&file, text).with_context(|| format!("writing {}", file.display()))?;
                 config::load(&file)?;
+                crate::projects::remember(&paths::home()?, &f.dir)?;
                 "written"
             }
             Some(_) => "would write",

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>LitEnv</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23157f5b'/%3E%3Cpath d='M5 4v8h6' fill='none' stroke='%23fff' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <h1>LitEnv</h1>
+  <p id="shared" class="shared"></p>
+  <button id="stop-all" type="button" hidden>Stop everything</button>
+</header>
+<div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+<main>
+  <nav class="side" aria-label="Projects">
+    <div class="side-head">
+      <h2>Projects</h2>
+      <button id="add" type="button">Add</button>
+    </div>
+    <ul id="list"></ul>
+  </nav>
+  <section id="detail" class="detail" aria-live="off"></section>
+</main>
+<dialog id="add-dialog" aria-labelledby="add-title">
+  <form id="add-form">
+    <h2 id="add-title">Add a project</h2>
+    <label for="add-path">Folder</label>
+    <input id="add-path" type="text" placeholder="C:\code\myapp" autocomplete="off" spellcheck="false" required>
+    <p class="hint">The full path. If it has no litenv.toml yet, one is created.</p>
+    <p id="add-error" class="bad" role="alert"></p>
+    <div class="row end">
+      <button id="add-cancel" type="button">Cancel</button>
+      <button id="add-ok" type="submit" class="primary">Add project</button>
+    </div>
+  </form>
+</dialog>
+<noscript>This page needs JavaScript.</noscript>
+<script src="app.js"></script>
+</body>
+</html>

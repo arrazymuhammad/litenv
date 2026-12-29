@@ -1,4 +1,4 @@
-//! providers for the runtimes beyond PHP. Each reads the vendor's own index, which publishes the
+//! Providers for the runtimes beyond PHP. Each reads the vendor's own index, which publishes the
 //! SHA-256 (sources: docs/SOURCES.md).
 
 use crate::registry::{Layout, Resolved, get_text, matches_req, parse_ver};

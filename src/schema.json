@@ -1210,5 +1210,123 @@
    "ca_trusted",
    "login_entry"
   ]
+ },
+ "ui": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "url": {
+    "type": "string"
+   },
+   "port": {
+    "type": "integer"
+   }
+  },
+  "required": [
+   "ok",
+   "url",
+   "port"
+  ]
+ },
+ "projects": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "projects": {
+    "type": "array",
+    "items": {
+     "type": "object",
+     "properties": {
+      "path": {
+       "type": "string"
+      },
+      "name": {
+       "type": "string"
+      },
+      "domain": {
+       "type": "string"
+      },
+      "url": {
+       "type": "string"
+      },
+      "state": {
+       "enum": [
+        "running",
+        "partial",
+        "stopped",
+        "error"
+       ]
+      },
+      "services": {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "port": {
+          "type": [
+           "integer",
+           "null"
+          ]
+         },
+         "running": {
+          "type": "boolean"
+         }
+        },
+        "required": [
+         "name",
+         "port",
+         "running"
+        ]
+       }
+      },
+      "php": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "db": {
+       "type": [
+        "object",
+        "null"
+       ],
+       "properties": {
+        "engine": {
+         "type": "string"
+        },
+        "version": {
+         "type": [
+          "string",
+          "null"
+         ]
+        }
+       }
+      },
+      "linked": {
+       "type": "boolean"
+      },
+      "error": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "path",
+      "name",
+      "state"
+     ]
+    }
+   }
+  },
+  "required": [
+   "ok",
+   "projects"
+  ]
  }
 }

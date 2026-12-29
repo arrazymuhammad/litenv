@@ -1,6 +1,6 @@
-//! M3: local HTTPS. One CA per LitEnv home, name-constrained to `.test`, and one leaf per domain.
+//! Local HTTPS. One CA per LitEnv home, name-constrained to `.test`, and one leaf per domain.
 //!
-//! The CA can only vouch for `.test` names (decision log, 2026-12-23), so `.localhost` domains stay on HTTP
+//! The CA can only vouch for `.test` names, so `.localhost` domains stay on HTTP
 //! and a stolen key cannot impersonate a real site. Trust lives in `CurrentUser\Root`: no admin needed,
 //! Windows shows its own dialog when the certificate is added or removed.
 

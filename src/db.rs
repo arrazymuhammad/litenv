@@ -1,4 +1,4 @@
-//! M4: the database servers. One per engine and LitEnv home, shared by every project, on 127.0.0.1 only.
+//! The database servers. One per engine and LitEnv home, shared by every project, on 127.0.0.1 only.
 //!
 //! The admin account has no password (what Laragon does, and what a fresh Laravel `.env` expects); the
 //! servers are not reachable from other machines. Data lives in `data/<engine>/<series>` and is never

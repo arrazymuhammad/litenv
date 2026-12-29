@@ -1,4 +1,4 @@
-//! stable error codes. The message says what happened and how to fix it; the code lets a program
+//! Stable error codes. The message says what happened and how to fix it; the code lets a program
 //! branch without reading English. Codes are part of the `--json` contract: add, never rename.
 
 use std::fmt;

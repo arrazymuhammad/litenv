@@ -10,6 +10,7 @@ mod install;
 mod mcp;
 mod paths;
 mod proc;
+mod projects;
 mod registry;
 mod runtime;
 mod runtimes;
@@ -18,6 +19,7 @@ mod services;
 mod stack;
 mod system;
 mod tls;
+mod ui;
 mod webconf;
 
 use anyhow::Result;
@@ -136,6 +138,24 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Open LitEnv in the browser: projects, logs, databases and checks
+    Ui {
+        /// Default: any free port
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// Only print the address
+        #[arg(long)]
+        no_open: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the projects LitEnv knows and what is running
+    Projects {
+        #[command(subcommand)]
+        action: Option<projects::Action>,
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// Model Context Protocol server over stdio, for AI agents
     Mcp {
         /// Instead of serving: register with claude-code, cursor or vscode (config in this folder)
@@ -248,6 +268,8 @@ fn main() {
             | Command::Ps { json: true }
             | Command::Db { json: true, .. }
             | Command::Env { json: true, .. }
+            | Command::Ui { json: true, .. }
+            | Command::Projects { json: true, .. }
             | Command::Mcp { json: true, .. }
             | Command::Autostart { json: true, .. }
             | Command::Purge { json: true, .. }
@@ -326,6 +348,12 @@ fn run(cli: Cli) -> Result<()> {
         Command::Autostart { action, json } => system::autostart(action, json),
         Command::Purge { yes, data, json } => system::purge(yes, data, json),
         Command::Schema { command } => schema::run(&command),
+        Command::Ui {
+            port,
+            no_open,
+            json,
+        } => ui::run(port, !no_open, json),
+        Command::Projects { action, json } => projects::run(action, json),
         Command::Mcp {
             install,
             dry_run,

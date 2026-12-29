@@ -50,6 +50,21 @@ const TOOLS: &[Tool] = &[
         params: &[DIR],
     },
     Tool {
+        name: "projects",
+        about: "Every project folder LitEnv knows, with its URL and state (running, partial, stopped, error).",
+        params: &[],
+    },
+    Tool {
+        name: "project_add",
+        about: "Put a folder that has a litenv.toml on the projects list. init and up do this themselves.",
+        params: &[("path", "string", true, "absolute path of the folder")],
+    },
+    Tool {
+        name: "project_forget",
+        about: "Take a folder off the projects list. Nothing in the folder changes.",
+        params: &[("path", "string", true, "absolute path of the folder")],
+    },
+    Tool {
         name: "init",
         about: "Create litenv.toml in a project folder.",
         params: &[DIR],
@@ -92,7 +107,15 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "down",
         about: "Stop the project's services, or every project with all=true.",
-        params: &[DIR, ("all", "boolean", false, "stop everything")],
+        params: &[
+            (
+                "dir",
+                "string",
+                false,
+                "project folder; not needed with all=true",
+            ),
+            ("all", "boolean", false, "stop everything"),
+        ],
     },
     Tool {
         name: "restart",
@@ -245,7 +268,9 @@ fn command_for(name: &str, args: &Value) -> Result<(Vec<String>, Option<PathBuf>
     let mut out: Vec<String> = Vec::new();
     let mut push = |parts: &[&str]| out.extend(parts.iter().map(|s| s.to_string()));
     match name {
-        "status" | "ps" => push(&[name]),
+        "status" | "ps" | "projects" => push(&[name]),
+        "project_add" => push(&["projects", "add", &need("path")?]),
+        "project_forget" => push(&["projects", "forget", &need("path")?]),
         "doctor" => {
             push(&["doctor"]);
             if flag("fix")? == Some(true) {
@@ -271,6 +296,8 @@ fn command_for(name: &str, args: &Value) -> Result<(Vec<String>, Option<PathBuf>
             push(&["down"]);
             if flag("all")? == Some(true) {
                 push(&["--all"]);
+            } else {
+                need("dir")?;
             }
         }
         "logs" => {
@@ -310,8 +337,13 @@ fn command_for(name: &str, args: &Value) -> Result<(Vec<String>, Option<PathBuf>
     Ok((out, dir))
 }
 
+#[cfg(test)]
+pub fn has_tool(name: &str) -> bool {
+    TOOLS.iter().any(|t| t.name == name)
+}
+
 /// Run a tool. Returns the text for the agent and whether it failed.
-fn call(name: &str, args: &Value) -> Result<(String, bool)> {
+pub fn call(name: &str, args: &Value) -> Result<(String, bool)> {
     let (argv, dir) = command_for(name, args)?;
     let mut cmd = Command::new(std::env::current_exe()?);
     // Our stdin carries the protocol; a child must not read it.

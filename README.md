@@ -2,7 +2,7 @@
 
 A small local development environment for Windows: PHP sites on `.test` domains with HTTPS, MariaDB and
 PostgreSQL, Node, Python and more, from one command-line program. An alternative to Laragon that is
-driven by a terminal or an AI agent instead of a window.
+driven by a terminal, a page in your browser, or an AI agent.
 
 **Status:** not released yet. You build it from source.
 
@@ -26,6 +26,9 @@ litenv up               # click Yes to add myapp.test to the hosts file
 
 Open `https://myapp.test`. The first `up` of each project asks for the hosts file; later ones do not.
 `litenv down` stops the project, `litenv down --all` everything.
+
+Prefer buttons? `litenv ui` opens a page in your browser with your projects: start, stop, logs, databases
+and checks. It runs only while that command does; your sites keep running after you close it.
 
 - To have `litenv` in every terminal, copy the exe there with
   `Copy-Item scripts\install.ps1 target\release; powershell -ExecutionPolicy Bypass -File target\release\install.ps1`
@@ -106,14 +109,14 @@ litenv import laragon --root C:\laragon --apply --databases   # write litenv.tom
 
 | | LitEnv | Laragon |
 |---|---|---|
-| Interface | command line, JSON, MCP | window and tray |
+| Interface | command line, local web page, JSON, MCP | window and tray |
 | Project config | `litenv.toml` in the repo | app settings and generated vhosts |
 | Services | keep running after the terminal closes | run while the app does |
 | Web server | nginx | Apache or nginx |
 
 [EnvKit](https://laravel-news.com/envkit-a-local-development-stack-for-laravel-on-windows-and-macos)
 is another alternative: a free desktop app for Windows and macOS (beta, as of December 2026) that also
-has an MCP server. Pick it if you want a window; LitEnv is for working from a terminal or an agent.
+has an MCP server. Pick it if you want a desktop app; LitEnv is built for a terminal or an agent first.
 
 ## Limitations
 
@@ -130,6 +133,7 @@ has an MCP server. Pick it if you want a window; LitEnv is for working from a te
 ## Development
 
 ```powershell
+# the page of `litenv ui` is src/ui/: plain HTML, CSS and JavaScript, no build step
 cargo fmt; cargo clippy --all-targets; cargo test
 powershell -File scripts\package.ps1     # release zip and its SHA-256
 ```
