@@ -182,7 +182,7 @@ enum Command {
         /// Stop every project and nginx
         #[arg(long)]
         all: bool,
-        /// Also remove the project's hosts entry (needs UAC)
+        /// Also remove the hosts entry: this project's, or with --all every one LitEnv added (needs UAC or sudo)
         #[arg(long)]
         unlink: bool,
         #[arg(long)]

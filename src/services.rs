@@ -39,6 +39,13 @@ fn argv(name: &str, value: &toml::Value) -> Result<Vec<String>> {
     if parts.is_empty() {
         bail!("[processes] {name}: the command is empty");
     }
+    // Splitting on spaces cuts a quoted argument apart, and the program then fails in a confusing way.
+    if value.is_str() && parts.iter().any(|p| p.starts_with(['"', '\''])) {
+        bail!(
+            "[processes] {name}: quotes are not understood because no shell is involved; \
+             write the command as a list, e.g. [\"sh\", \"-c\", \"echo hi\"]"
+        );
+    }
     Ok(parts)
 }
 

@@ -1161,8 +1161,15 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
     }
 
     let mut unlinked = false;
-    if unlink && let Some(d) = &domain {
-        unlinked = hosts::ensure(false, d)?;
+    if unlink {
+        // With `--all` there is no one project: every entry LitEnv added goes.
+        let domains = match domain {
+            Some(d) => vec![d],
+            None => hosts::linked_domains()?,
+        };
+        let linked = hosts::linked_domains()?;
+        unlinked = domains.iter().any(|d| linked.contains(d));
+        hosts::remove_all(&domains)?;
     }
     let value = json!({ "ok": true, "stopped": stopped, "server": server, "unlinked": unlinked });
     let human = if stopped.is_empty() {

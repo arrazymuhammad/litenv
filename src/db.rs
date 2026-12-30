@@ -252,9 +252,42 @@ fn my_ini(engine: Engine, data: &Path) -> Result<String> {
     ))
 }
 
+/// Ubuntu confines `/usr/sbin/mariadbd` with AppArmor to `/var/lib/mysql`, so it cannot write the
+/// data folder in a home directory. LitEnv never changes a security policy itself: it says what to run.
+fn apparmor_hint(engine: Engine, home: &Path) -> String {
+    let profile = Path::new("/etc/apparmor.d/mariadbd");
+    if !cfg!(target_os = "linux") || engine != Engine::Mariadb || !profile.exists() {
+        return String::new();
+    }
+    let local = fs::read_to_string("/etc/apparmor.d/local/mariadbd").unwrap_or_default();
+    let home = webconf::fwd(home);
+    // Already allowed, so the failure has another cause.
+    if local.contains(&home) || home.contains(['"', '\'', '\n']) {
+        return String::new();
+    }
+    format!(
+        "\n\nAppArmor on this system only lets MariaDB write under /var/lib/mysql. To allow LitEnv's \
+         folders (once, needs sudo), run:\n\n{}\n\nThen try again.",
+        apparmor_fix(&home)
+    )
+}
+
+/// Rules for the owner's own files only, added to the file the profile reserves for local changes.
+fn apparmor_fix(home: &str) -> String {
+    format!(
+        "sudo tee -a /etc/apparmor.d/local/mariadbd >/dev/null <<'EOF'\n\
+         owner \"{home}/data/mariadb/\" r,\n\
+         owner \"{home}/data/mariadb/**\" rwk,\n\
+         owner \"{home}/conf/mariadb/*\" r,\n\
+         owner \"{home}/logs/*\" rw,\n\
+         EOF\n\
+         sudo apparmor_parser -r /etc/apparmor.d/mariadbd"
+    )
+}
+
 /// Create the data folder on first use. Built in a side folder and renamed, so a failed run leaves no
 /// half-made data folder behind, and an existing folder is never touched.
-fn init_data(engine: Engine, dir: &Path, bin: &Path) -> Result<()> {
+fn init_data(engine: Engine, home: &Path, dir: &Path, bin: &Path) -> Result<()> {
     if dir.join(engine.marker()).exists() {
         return Ok(());
     }
@@ -280,10 +313,11 @@ fn init_data(engine: Engine, dir: &Path, bin: &Path) -> Result<()> {
         .with_context(|| format!("initialising {}", engine.name()))?;
     if !out.status.success() {
         bail!(
-            "{} could not create its data folder:\n{}\n{}",
+            "{} could not create its data folder:\n{}\n{}{}",
             engine.name(),
             String::from_utf8_lossy(&out.stdout).trim(),
-            String::from_utf8_lossy(&out.stderr).trim()
+            String::from_utf8_lossy(&out.stderr).trim(),
+            apparmor_hint(engine, home)
         );
     }
     fs::rename(&tmp, dir).with_context(|| format!("moving {} into place", tmp.display()))?;
@@ -335,7 +369,7 @@ pub fn start(home: &Path, sup: &Supervisor, engine: Engine, req: Option<&str>) -
 
     let bin = install::install_dir(name, &version)?.join("bin");
     let data = engine.data_dir(home, &version);
-    init_data(engine, &data, &bin)?;
+    init_data(engine, home, &data, &bin)?;
     let args = engine.server_args(home, &data)?;
     let svc = sup.start(
         name,
@@ -348,8 +382,9 @@ pub fn start(home: &Path, sup: &Supervisor, engine: Engine, req: Option<&str>) -
         let log = stack::tail_lines(&sup.log_path(name), 10);
         let _ = sup.stop(name, None, Duration::ZERO);
         bail!(
-            "{name} did not become ready on port {port}. Log {}:\n{log}",
-            sup.log_path(name).display()
+            "{name} did not become ready on port {port}. Log {}:\n{log}{}",
+            sup.log_path(name).display(),
+            apparmor_hint(engine, home)
         );
     }
     Ok(Started {
@@ -408,7 +443,7 @@ mod tests {
         for engine in Engine::ALL {
             let d = tempfile::tempdir().unwrap();
             fs::write(d.path().join("keep.txt"), "x").unwrap();
-            assert!(init_data(engine, d.path(), Path::new("no-such")).is_err());
+            assert!(init_data(engine, Path::new("h"), d.path(), Path::new("no-such")).is_err());
             assert!(d.path().join("keep.txt").is_file());
         }
     }
