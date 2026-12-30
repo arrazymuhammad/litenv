@@ -407,7 +407,7 @@ fn detach(cmd: &mut Command) {
 }
 
 #[cfg(unix)]
-fn detach(cmd: &mut Command) {
+pub(crate) fn detach(cmd: &mut Command) {
     use std::os::unix::process::CommandExt;
     // SAFETY: setsid is async-signal-safe, which is all that may run between fork and exec. A session of
     // its own: closing the terminal does not reach it, and it can be ended with everything it started.

@@ -16,7 +16,9 @@ use rcgen::{
 use sha2::Digest;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
+#[cfg(windows)]
+use std::process::Output;
 use time::{Duration, OffsetDateTime};
 
 /// Leaves are reissued on every `up`, so this only bounds a project that stays up for a very long time.
@@ -165,6 +167,7 @@ pub fn system32(exe: &str) -> PathBuf {
     PathBuf::from(root).join("System32").join(exe)
 }
 
+#[cfg(windows)]
 fn run(exe: &str, args: &[&std::ffi::OsStr]) -> Result<Output> {
     Command::new(system32(exe))
         .args(args)
@@ -172,6 +175,7 @@ fn run(exe: &str, args: &[&std::ffi::OsStr]) -> Result<Output> {
         .with_context(|| format!("running {exe}"))
 }
 
+#[cfg(windows)]
 fn said(out: &Output) -> String {
     let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
     s.push_str(&String::from_utf8_lossy(&out.stderr));

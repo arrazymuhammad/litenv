@@ -1,6 +1,6 @@
 # <img src="assets/logo.svg" width="32" height="32" alt=""> LitEnv
 
-A small local development environment for Windows: PHP sites on `.test` domains with HTTPS, MariaDB and
+A small local development environment for Windows and Linux: PHP sites on `.test` domains with HTTPS, MariaDB and
 PostgreSQL, Node, Python and more, from one command-line program. An alternative to Laragon that is
 driven by a terminal, a page in your browser, or an AI agent.
 
@@ -10,7 +10,7 @@ driven by a terminal, a page in your browser, or an AI agent.
 
 ## Install
 
-You need Windows 10 or 11. In PowerShell:
+For Linux see [Linux](#linux). On Windows 10 or 11, in PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/arrazymuhammad/litenv/main/scripts/get.ps1 | iex
@@ -30,6 +30,43 @@ the zip is published next to it.
 To build from source instead, you need [Rust](https://rustup.rs) with the MSVC Build Tools (C++
 workload): `cargo build --release` gives `target\release\litenv.exe`.
 
+## Linux
+
+Made for Debian and Ubuntu; other distributions are untested. PHP, the web server, the databases, Redis,
+Python and Git come from your distribution, so install the ones you need first:
+
+```bash
+sudo apt install php-cgi php-cli php-curl php-mbstring php-xml php-zip php-mysql \
+    nginx mariadb-server curl libnss3-tools
+sudo apt install postgresql php-pgsql redis-server git python3 python3-venv python3-pip   # if wanted
+```
+
+LitEnv starts its own copies, so turn off the system services that would hold the same ports (name the
+ones you installed):
+
+```bash
+sudo systemctl disable --now nginx mariadb postgresql redis-server
+```
+
+Ports 80 and 443 need one setting, because LitEnv does not run as root:
+
+```bash
+echo net.ipv4.ip_unprivileged_port_start=80 | sudo tee /etc/sysctl.d/50-litenv.conf && sudo sysctl --system
+```
+
+Then install LitEnv into `~/.local/bin`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/arrazymuhammad/litenv/main/scripts/get.sh | sh
+```
+
+`litenv install php` and the like then take over what the distribution installed. Node, Composer, Go,
+Bun, Deno, Java, Mailpit, Meilisearch, cloudflared and phpMyAdmin are downloaded from their makers and
+checked by SHA-256. `litenv trust` and the hosts file ask for `sudo`.
+
+Missing on Linux: the tray icon, Apache and MySQL. PHP extensions come from `apt`; `up` and `doctor`
+name the package when one is missing.
+
 ## Update
 
 ```powershell
@@ -42,6 +79,8 @@ new version. Nothing updates by itself. PHP and the other tools are updated with
 example `litenv install php 8.3` for the newest 8.3.
 
 ## Quick start
+
+Panduan lengkap dalam bahasa Indonesia: [docs/PANDUAN.md](docs/PANDUAN.md).
 
 ```powershell
 cd C:\code\myapp        # a folder with index.php or public\index.php
@@ -107,10 +146,12 @@ litenv init --server apache     # or add: server = "apache" to litenv.toml
 litenv up                       # downloads Apache the first time (about 15 MB)
 ```
 
-PHP, HTTPS, `share` and the other commands work the same. One web server runs at a time: with Apache up,
-projects without a `server` line are served by it too, and a project that asks for the other one needs
-`litenv down --all` first. The build comes from [Apache Lounge](https://www.apachelounge.com/), since the
-Apache project publishes none for Windows. Apache support is new in this release.
+PHP, HTTPS, `share` and the other commands work the same, and Apache and nginx sites run side by side.
+nginx keeps ports 80 and 443 and passes the domain of an Apache project on to Apache, which listens on
+ports of its own on 127.0.0.1, so no URL carries a port. After adding or removing the `server` line, run
+`litenv restart` in that project; the others stay up. The build comes from
+[Apache Lounge](https://www.apachelounge.com/), since the Apache project publishes none for Windows.
+Apache support is new in this release.
 
 ## Node, Go and other apps
 
@@ -284,8 +325,8 @@ has an MCP server. Pick it if you want a desktop app; LitEnv is built for a term
 
 ## Limitations
 
-- Windows only.
-- One web server at a time: nginx and Apache sites do not run side by side. No Caddy.
+- Windows and Debian-based Linux. No macOS.
+- nginx is always in front, also for Apache projects. Apache is Windows only. No Caddy.
 - Redis is a community build; PHP has no `redis` extension here (use Predis).
 - Only PHP workers, your app and your `[processes]` are restarted when they crash. For the rest,
   `litenv up` starts them again.

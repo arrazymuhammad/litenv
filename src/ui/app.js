@@ -272,7 +272,7 @@ function about(p, section, key) {
   const shared = (name) => state.shared.find((s) => s.name === name);
   const tell = (s, log) => s && [s.running ? `running${s.port ? ` on ${s.port}` : ''}` : 'stopped', !s.running, log && s.name];
   if (!section && key === 'domain') return p.linked ? ['in the hosts file', false] : ['not in the hosts file yet', false];
-  if (!section && key === 'server') return tell(shared('nginx')?.running ? shared('nginx') : shared('apache'), false);
+  if (!section && key === 'server') return tell(shared('apache') || shared('nginx'), false);
   if (section === 'php' && key === 'version') {
     const workers = p.services.filter((s) => s.name.startsWith('php-'));
     if (!workers.length) return null;

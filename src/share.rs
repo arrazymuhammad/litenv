@@ -47,16 +47,28 @@ fn public_host(log: &str) -> Option<String> {
 /// The site's server block once more, for the public name, without the certificate. Visitors come
 /// in over https, so PHP is told so.
 fn with_public_block(vhost: &str, domain: &str, host: &str) -> Result<String> {
-    if vhost.contains("\n# http-begin\n") {
-        return with_apache_block(vhost, domain, host);
+    // A site behind Apache has a block per scheme. The last one is passed on over HTTPS when the
+    // site has a certificate, which is what a visitor of the public address uses.
+    let behind = vhost.contains("\n        proxy_pass https://127.0.0.1:");
+    let start = if behind {
+        vhost.rfind("\nserver {")
+    } else {
+        vhost.find("\nserver {")
     }
-    let start = vhost
-        .find("\nserver {")
-        .context("the site's config has no server block")?;
+    .context("the site's config has no server block")?;
+    let listen = vhost
+        .lines()
+        .find(|l| l.trim_start().starts_with("listen "))
+        .context("the site's config listens nowhere")?;
     let name = format!("server_name {domain};");
     let mut block = String::new();
     for line in vhost[start..].lines() {
         let t = line.trim_start();
+        if behind && t.starts_with("listen ") {
+            block.push_str(listen);
+            block.push('\n');
+            continue;
+        }
         let tls = (t.starts_with("listen ") && t.ends_with(" ssl;"))
             || t.starts_with("http2 ")
             || t.starts_with("ssl_");
@@ -73,24 +85,6 @@ fn with_public_block(vhost: &str, domain: &str, host: &str) -> Result<String> {
     if !block.contains(&format!("server_name {host};")) {
         bail!("the site's config does not name {domain}; run `litenv up` again");
     }
-    Ok(format!("{}\n# shared as {host}\n{block}", vhost.trim_end()))
-}
-
-/// The same for Apache, whose config marks the plain HTTP virtual host.
-fn with_apache_block(vhost: &str, domain: &str, host: &str) -> Result<String> {
-    let block = vhost
-        .split_once("\n# http-begin\n")
-        .and_then(|(_, rest)| rest.split_once("# http-end"))
-        .map(|(block, _)| block)
-        .context("the site's config has no http block")?;
-    let name = format!("ServerName {domain}\n");
-    if !block.contains(&name) {
-        bail!("the site's config does not name {domain}; run `litenv up` again");
-    }
-    let block = block
-        .replace(&name, &format!("ServerName {host}\n"))
-        .replace("X-Forwarded-Proto \"http\"", "X-Forwarded-Proto \"https\"")
-        .replace("</VirtualHost>", "    SetEnv HTTPS on\n</VirtualHost>");
     Ok(format!("{}\n# shared as {host}\n{block}", vhost.trim_end()))
 }
 
@@ -229,7 +223,7 @@ fn start_tunnel(home: &Path, sup: &Supervisor, name: &str) -> Result<String> {
             "cloudflared is not installed. Fix: litenv install cloudflared"
         );
     };
-    let exe = install::install_dir(TOOL, &version)?.join("cloudflared.exe");
+    let exe = install::install_dir(TOOL, &version)?.join(paths::exe("cloudflared"));
     let log = sup.log_path(name);
     // The log is appended to: only what this run writes may name the address.
     let before = fs::metadata(&log).map_or(0, |m| m.len() as usize);
@@ -281,16 +275,13 @@ mod tests {
     }
 
     #[test]
-    fn the_apache_public_block_is_a_plain_copy_under_the_public_name() {
-        let vhost = "# x\n# http-begin\n<VirtualHost 127.0.0.1:80>\n    ServerName a.test\n</VirtualHost>\n# http-end\n<VirtualHost 127.0.0.1:443>\n    ServerName a.test\n    SSLEngine on\n</VirtualHost>\n";
+    fn a_site_behind_apache_is_shared_through_its_https_port() {
+        let vhost = "# x\n\nserver {\n    listen 127.0.0.1:80;\n    server_name a.test;\n    location / {\n        proxy_pass http://127.0.0.1:9100;\n    }\n}\n\nserver {\n    listen 127.0.0.1:443 ssl;\n    http2 on;\n    ssl_certificate \"c\";\n    server_name a.test;\n    location / {\n        proxy_pass https://127.0.0.1:9101;\n        proxy_set_header X-Forwarded-Proto $scheme;\n    }\n}\n";
         let shared = with_public_block(vhost, "a.test", "p.trycloudflare.com").unwrap();
         let public = &shared[shared.find("# shared as").unwrap()..];
-        assert!(
-            public.contains("ServerName p.trycloudflare.com\n"),
-            "{public}"
-        );
-        assert!(public.contains("SetEnv HTTPS on") && !public.contains("SSLEngine"));
+        assert!(public.contains("listen 127.0.0.1:80;"), "{public}");
+        assert!(public.contains("proxy_pass https://127.0.0.1:9101;"));
+        assert!(public.contains("X-Forwarded-Proto https;") && !public.contains("ssl"));
         assert_eq!(without_public_block(&shared), vhost);
-        assert!(with_public_block(vhost, "b.test", "p.trycloudflare.com").is_err());
     }
 }

@@ -31,4 +31,6 @@ tempfile = "3.27.0"
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader"] }
 
 [target."cfg(unix)".dependencies]
+flate2 = "1.2.0"
 libc = "0.2.192"
+tar = "0.4.47"

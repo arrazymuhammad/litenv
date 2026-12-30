@@ -261,9 +261,20 @@ pub(crate) fn open_browser(url: &str) -> bool {
     unsafe { ShellExecuteExW(&mut info) != 0 }
 }
 
+/// Through xdg-open, which every desktop has. False without a desktop, so the URL is printed instead.
 #[cfg(not(windows))]
-pub(crate) fn open_browser(_url: &str) -> bool {
-    false
+pub(crate) fn open_browser(url: &str) -> bool {
+    let desktop = ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some());
+    desktop
+        && Command::new("xdg-open")
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
 }
 
 // ---------- the server in the background ----------
@@ -326,6 +337,12 @@ fn running(home: &Path) -> Option<(Record, String)> {
     Some((record, build))
 }
 
+/// Where the dashboard answers, without the key; None when it is not running.
+pub(crate) fn address(home: &Path) -> Option<String> {
+    let url = running(home)?.0.url();
+    Some(url.split('#').next()?.to_string())
+}
+
 /// Ends the server. False when there was none.
 pub fn stop(home: &Path) -> bool {
     let Some((record, _)) = running(home) else {
@@ -366,6 +383,9 @@ fn start(home: &Path, port: u16) -> Result<Record> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    // A session of its own, or closing the terminal would end it.
+    #[cfg(unix)]
+    crate::proc::detach(&mut cmd);
     let mut child = cmd.spawn().context("starting the dashboard")?;
     let until = Instant::now() + Duration::from_secs(10);
     while Instant::now() < until {

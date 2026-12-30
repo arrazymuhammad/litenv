@@ -54,6 +54,7 @@ pub(crate) fn linux_port_problem(port: u16) -> Option<(String, String)> {
         80 | 443 => Some("nginx apache2"),
         3306 => Some("mariadb mysql"),
         5432 => Some("postgresql"),
+        6379 => Some("redis-server"),
         _ => None,
     };
     let free_it = packaged.map(|names| {
@@ -275,19 +276,14 @@ fn svc_json(s: &Svc) -> Value {
 }
 
 /// Certificate for `domain`, or the reason this site stays on HTTP. HTTPS never stops `up`.
-fn https_leaf(
-    home: &Path,
-    sup: &Supervisor,
-    server: Server,
-    domain: &str,
-) -> Result<tls::Leaf, String> {
+fn https_leaf(home: &Path, sup: &Supervisor, domain: &str) -> Result<tls::Leaf, String> {
     if !domain.ends_with(".test") {
         return Err("the LitEnv CA only covers .test domains".into());
     }
     // Our running server already holds 443 if its config says so. Otherwise only a bind test counts:
     // a program on 0.0.0.0:443 does not stop us from taking 127.0.0.1:443.
-    let ours = sup.running(server.name()).ok().flatten().is_some()
-        && server.https_port(home) == Some(HTTPS_PORT);
+    let ours = sup.running(Server::Nginx.name()).ok().flatten().is_some()
+        && webconf::https_port(home) == Some(HTTPS_PORT);
     if !ours && TcpListener::bind(("127.0.0.1", HTTPS_PORT)).is_err() {
         let who = crate::doctor::port_holder(HTTPS_PORT)
             .map_or("another program".to_string(), |(pid, name)| {
@@ -318,7 +314,9 @@ pub fn site_state(
         .into_iter()
         .chain(services::project_processes(sup, domain)?)
         .collect();
-    let server = web::running(sup)?.is_some();
+    let server = web::running(sup)?.is_some()
+        && (!web::backend_file(home, domain).is_file()
+            || sup.running(Server::Apache.name())?.is_some());
     // Dead while the web server still has the site: it stopped on its own, `down` would have removed it.
     let state = if !any && (own.is_empty() || !server) {
         "stopped"
@@ -335,6 +333,78 @@ pub fn site_state(
 }
 
 // ---------- up ----------
+
+/// Starts a web server, or has the running one read its config again. `port` is one it must answer on.
+fn run_server(
+    server: Server,
+    home: &Path,
+    sup: &Supervisor,
+    exe: &Path,
+    port: u16,
+) -> Result<(Svc, &'static str)> {
+    let log = home
+        .join("logs")
+        .join(format!("{}-error.log", server.name()));
+    let running = sup.running(server.name())?;
+    let action = if running.is_some() {
+        "reloaded"
+    } else {
+        "started"
+    };
+    let svc = match running {
+        Some(svc) => {
+            server.reload(home, &svc)?;
+            svc
+        }
+        None => server.start(home, sup, exe, port)?,
+    };
+    if !proc::wait_port(port, Duration::from_secs(10)) {
+        let text = tail_lines(&log, 10);
+        if action == "started" {
+            let _ = sup.stop(server.name(), None, Duration::from_secs(1));
+        }
+        bail!(
+            "{} did not start listening on port {port}. {}:\n{text}",
+            server.name(),
+            log.display()
+        );
+    }
+    Ok((svc, action))
+}
+
+/// The HTTP and HTTPS port Apache serves `domain` on: the ones it has while Apache holds them,
+/// else two that nobody has claimed.
+fn backend_ports(home: &Path, sup: &Supervisor, domain: &str, php: &[u16]) -> Result<(u16, u16)> {
+    let others: HashSet<u16> = sup
+        .list()?
+        .iter()
+        .filter(|(s, _)| s.name != Server::Apache.name())
+        .filter_map(|(s, _)| s.port)
+        .chain(web::backend_ports(home, Some(domain)))
+        .chain(php.iter().copied())
+        .collect();
+    if sup.running(Server::Apache.name())?.is_some()
+        && let [http, https] = web::ports_of(home, domain)[..]
+        && !others.contains(&http)
+        && !others.contains(&https)
+    {
+        return Ok((http, https));
+    }
+    let free = free_ports(2, &others)?;
+    Ok((free[0], free[1]))
+}
+
+fn retire_old_apache(home: &Path, sup: &Supervisor) -> Result<()> {
+    if web::retire_front_apache(home, sup)? {
+        eprintln!(
+            "stopped the Apache an earlier LitEnv had on port 80; run `litenv up` again in the projects that use it"
+        );
+        for file in web::site_files(home) {
+            let _ = fs::remove_file(file);
+        }
+    }
+    Ok(())
+}
 
 /// The project of the current folder.
 fn up_impl(link: bool) -> Result<(Value, String)> {
@@ -374,35 +444,29 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
             other.display()
         );
     }
-    let server = web::wanted(&sup, &project)?;
-    stop_other_server(&home, &sup, server, &dir)?;
+    let server = web::wanted(&project)?;
+    retire_old_apache(&home, &sup)?;
     // A config from an earlier run says nothing about the server we are about to start.
-    if sup.running(server.name())?.is_none() {
-        for old in [
-            webconf::nginx_prefix(&home).join("nginx.conf"),
-            Server::Apache.prefix(&home).join("httpd.conf"),
-        ] {
-            let _ = fs::remove_file(old);
-        }
+    if sup.running(Server::Nginx.name())?.is_none() {
+        let _ = fs::remove_file(webconf::nginx_prefix(&home).join("nginx.conf"));
     }
     // Port 80 is only needed when we have to start the server; checked first so the message is ours.
     clear_orphan_server(&home, &sup)?;
     #[cfg(unix)]
-    if sup.running(server.name())?.is_none()
+    if sup.running(Server::Nginx.name())?.is_none()
         && let Some((what, fix)) = linux_port_problem(HTTP_PORT)
     {
         coded!(PORT_IN_USE, "{what}. Fix: {fix}");
     }
-    if sup.running(server.name())?.is_none() && port_busy(HTTP_PORT) {
+    if sup.running(Server::Nginx.name())?.is_none() && port_busy(HTTP_PORT) {
         let who = crate::doctor::port_holder(HTTP_PORT)
             .map_or("another program".to_string(), |(pid, name)| {
                 format!("{name} (PID {pid})")
             });
         coded!(
             PORT_IN_USE,
-            "port {HTTP_PORT} is already in use by {who}, so {} cannot start. \
-             Stop it (Laragon, IIS, another web server?) and run `litenv up` again; `litenv doctor` lists every port",
-            server.name()
+            "port {HTTP_PORT} is already in use by {who}, so nginx cannot start. \
+             Stop it (Laragon, IIS, another web server?) and run `litenv up` again; `litenv doctor` lists every port"
         );
     }
 
@@ -417,10 +481,15 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
             project.php.as_ref().map(|p| p.version.as_str()),
         )?),
     };
-    let (server_ver, server_dir) = tool(server.name(), None)?;
+    let (nginx_ver, nginx_dir) = tool(Server::Nginx.name(), None)?;
+    let apache = match server {
+        Server::Apache => Some(tool(server.name(), None)?),
+        Server::Nginx => None,
+    };
     let php_cgi = php.as_ref().map(|(_, dir)| dir.join(paths::exe("php-cgi")));
-    let server_exe = server.exe(&server_dir);
-    for exe in php_cgi.iter().chain([&server_exe]) {
+    let nginx_exe = Server::Nginx.exe(&nginx_dir);
+    let apache_exe = apache.as_ref().map(|(_, dir)| Server::Apache.exe(dir));
+    for exe in php_cgi.iter().chain([&nginx_exe]).chain(&apache_exe) {
         if !exe.is_file() {
             bail!("{} is missing; reinstall that tool", exe.display());
         }
@@ -482,7 +551,7 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
         None
     };
     // Before php.ini: it lists the CA, which this creates on first use.
-    let leaf = https_leaf(&home, &sup, server, &domain);
+    let leaf = https_leaf(&home, &sup, &domain);
     let ini = match &php {
         Some((version, php_dir)) => Some(webconf::write_php_ini(
             &home,
@@ -531,16 +600,22 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
         p
     } else {
         // Also the ports of crashed workers: the vhost of their site still sends requests there.
+        // The same goes for Apache's sites, whether it is running or not.
         let own: HashSet<&str> = existing.iter().map(|(s, _)| s.name.as_str()).collect();
         let claimed: HashSet<u16> = sup
             .list()?
             .iter()
             .filter(|(s, up)| *up || !own.contains(s.name.as_str()))
             .filter_map(|(s, _)| s.port)
+            .chain(web::backend_ports(&home, None))
             .collect();
         free_ports(workers, &claimed)?
     };
 
+    let backend = match &apache {
+        Some(_) => Some(backend_ports(&home, &sup, &domain, &ports)?),
+        None => None,
+    };
     // Config first, validated before anything is started or reloaded.
     let site = webconf::Site {
         domain: &domain,
@@ -548,15 +623,30 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
         docroot: &docroot,
         php_ports: &ports,
         listen_port: HTTP_PORT,
-        nginx_dir: &server_dir,
+        nginx_dir: &nginx_dir,
         tls: leaf.as_ref().ok().map(|l| (HTTPS_PORT, l)),
         app: app.as_ref().map(|a| a.address),
+        backend,
     };
-    let vhost = server.write(&home, &server_dir, &site)?;
+    if let (Some((_, apache_dir)), Some(exe), Some((http, https))) = (&apache, &apache_exe, backend)
+    {
+        let inner = webconf::Site {
+            listen_port: http,
+            tls: leaf.as_ref().ok().map(|l| (https, l)),
+            backend: None,
+            ..site
+        };
+        let file = Server::Apache.write(&home, apache_dir, &inner)?;
+        if let Err(e) = Server::Apache.test(exe, &home) {
+            let _ = fs::remove_file(file);
+            return Err(e);
+        }
+    }
+    let vhost = Server::Nginx.write(&home, &nginx_dir, &site)?;
     share::restore(&home, &sup, &domain, &vhost)?;
-    if let Err(e) = server.test(&server_exe, &home) {
+    if let Err(e) = Server::Nginx.test(&nginx_exe, &home) {
         // A bad vhost left in sites/ would break the server for every other project.
-        let _ = fs::remove_file(vhost);
+        web::remove_site(&home, &domain);
         return Err(e);
     }
     for old in other_domains(&home, &dir, &domain) {
@@ -626,29 +716,37 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
         }
     }
 
+    // Apache first: nginx passes requests on as soon as it has read its config.
+    let inner = match (&apache_exe, backend) {
+        (Some(exe), Some((http, _))) => {
+            let run = run_server(Server::Apache, &home, &sup, exe, http);
+            if run.is_err() {
+                stop_all(&sup, &started);
+                web::remove_site(&home, &domain);
+            }
+            Some(run?)
+        }
+        _ => {
+            // The project may have used Apache until now.
+            let old = web::backend_file(&home, &domain);
+            if old.is_file() {
+                let _ = fs::remove_file(old);
+            }
+            None
+        }
+    };
+    let run = run_server(Server::Nginx, &home, &sup, &nginx_exe, HTTP_PORT);
+    if run.is_err() {
+        stop_all(&sup, &started);
+    }
+    let front = run?;
+    // After nginx no longer points at it.
+    if inner.is_none() {
+        web::settle_apache(&home, &sup)?;
+    }
     let log = home
         .join("logs")
         .join(format!("{}-error.log", server.name()));
-    let (server_svc, server_action) = match sup.running(server.name())? {
-        Some(svc) => {
-            server.reload(&home, &svc)?;
-            (svc, "reloaded")
-        }
-        None => {
-            let svc = server.start(&home, &sup, &server_exe, HTTP_PORT)?;
-            if !proc::wait_port(HTTP_PORT, Duration::from_secs(10)) {
-                let text = tail_lines(&log, 10);
-                stop_all(&sup, &started);
-                let _ = sup.stop(server.name(), None, Duration::from_secs(1));
-                bail!(
-                    "{} did not start listening on port {HTTP_PORT}. {}:\n{text}",
-                    server.name(),
-                    log.display()
-                );
-            }
-            (svc, "started")
-        }
-    };
 
     if !wait_site_live(&domain, &webconf::stamp(&ports), Duration::from_secs(8)) {
         let text = tail_lines(&log, 10);
@@ -699,6 +797,17 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
             format!("off ({why})"),
         ),
     };
+    #[allow(unused_mut)]
+    let mut warnings: Vec<String> = Vec::new();
+    #[cfg(unix)]
+    if let Some((version, php_dir)) = &php
+        && let Some(m) = crate::system_tools::project_missing(&project, &dir, php_dir, version)
+    {
+        warnings.push(format!(
+            "{}, then `litenv down` and `litenv up`",
+            m.message()
+        ));
+    }
     let value = json!({
         "ok": true,
         "project": project.name,
@@ -712,8 +821,10 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
             "listening": a.listening,
         })),
         "server": {
-            "name": server.name(), "version": server_ver, "action": server_action,
-            "pid": server_svc.pid,
+            "name": server.name(),
+            "version": apache.as_ref().map_or(&nginx_ver, |(v, _)| v),
+            "action": inner.as_ref().unwrap_or(&front).1,
+            "pid": inner.as_ref().unwrap_or(&front).0.pid,
         },
         "https": https,
         "db": db_json,
@@ -736,6 +847,7 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
         "hosts": hosts_state,
         "reused_php_pool": reuse,
         "installed": installed,
+        "warnings": warnings,
     });
     let what = match (&app, &php) {
         (Some(a), _) if a.listening => format!("app: `{}` on port {}", a.command, a.port),
@@ -755,10 +867,15 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
         ),
         (None, None) => String::new(),
     };
+    let web_line = match (&inner, &apache) {
+        (Some((svc, action)), Some((version, _))) => format!(
+            "apache {version} {action} (pid {}), behind nginx {nginx_ver} {} (pid {})",
+            svc.pid, front.1, front.0.pid
+        ),
+        _ => format!("nginx {nginx_ver} {} (pid {})", front.1, front.0.pid),
+    };
     let human = format!(
-        "up: {url}\n  {what}\n  {} {server_ver} {server_action} (pid {})\n  https: {https_line}\n  db: {db_line}\n  hosts: {hosts_state}",
-        server.name(),
-        server_svc.pid
+        "up: {url}\n  {what}\n  {web_line}\n  https: {https_line}\n  db: {db_line}\n  hosts: {hosts_state}",
     );
     let mut human = human;
     if mail.is_some() {
@@ -793,6 +910,9 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
             ));
         }
     }
+    for w in &warnings {
+        human.push_str(&format!("\n  warning: {w}"));
+    }
     Ok((value, human))
 }
 
@@ -808,9 +928,11 @@ fn install_missing(project: &config::Project) -> Result<Vec<String>> {
     let mut wanted = crate::doctor::needed(project);
     // A site needs PHP and a web server, with or without a [php] section.
     if project.php.is_none() && project.app.is_none() {
-        let server = web::wanted(&Supervisor::new(paths::home()?), project)?;
         wanted.push(("php".to_string(), None));
-        wanted.push((server.name().to_string(), None));
+        wanted.push(("nginx".to_string(), None));
+        if web::wanted(project)? == Server::Apache {
+            wanted.push(("apache".to_string(), None));
+        }
     }
     for (tool, version) in wanted {
         let (got, new) = install::ensure(&tool, version.as_deref()).with_context(|| {
@@ -869,33 +991,6 @@ fn ini_project(project: &config::Project, server: Server) -> config::Project {
     p
 }
 
-/// One web server runs per home. A project that names the other one takes over when no other project
-/// has a site up; otherwise the user decides.
-fn stop_other_server(home: &Path, sup: &Supervisor, server: Server, project: &Path) -> Result<()> {
-    let Some((current, svc)) = web::running(sup)? else {
-        return Ok(());
-    };
-    if current == server {
-        return Ok(());
-    }
-    drop_dead_sites(sup, home, None)?;
-    let others = web::site_files(home)
-        .iter()
-        .any(|f| !webconf::project_of(f).is_some_and(|p| paths::same(&p, project)));
-    if others {
-        bail!(
-            "{} is running for other projects, and this one wants {}. Only one web server runs at a time: `litenv down --all`, then `litenv up`",
-            current.name(),
-            server.name()
-        );
-    }
-    for file in web::site_files(home) {
-        let _ = fs::remove_file(file);
-    }
-    current.stop(home, sup, &svc)?;
-    Ok(())
-}
-
 /// Domains this project was started under before `domain` in its litenv.toml was changed.
 fn other_domains(home: &Path, project: &Path, current: &str) -> Vec<String> {
     web::site_files(home)
@@ -941,7 +1036,7 @@ fn drop_dead_sites(sup: &Supervisor, home: &Path, keep: Option<&str>) -> Result<
             sup.stop(&s.name, None, Duration::ZERO)?;
         }
         share::stop_tunnel(home, sup, domain)?;
-        let _ = fs::remove_file(&file);
+        web::remove_site(home, domain);
     }
     Ok(())
 }
@@ -976,7 +1071,7 @@ fn stop_site(sup: &Supervisor, home: &Path, domain: &str, grace: Duration) -> Re
             stopped.push(s.name);
         }
     }
-    let _ = fs::remove_file(web::vhost(home, domain));
+    web::remove_site(home, domain);
     // A public address must not outlive its site.
     if share::stop_tunnel(home, sup, domain)? {
         stopped.push(share::service_name(domain));
@@ -992,6 +1087,7 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
     let grace = Duration::from_secs(3);
     let mut stopped: Vec<String> = Vec::new();
     let mut domain = None;
+    retire_old_apache(&home, &sup)?;
 
     if all {
         stopped.extend(services::stop_processes(&sup, None)?);
@@ -1008,7 +1104,9 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
             }
         }
         for f in web::site_files(&home) {
-            let _ = fs::remove_file(f);
+            if let Some(d) = f.file_stem().and_then(|s| s.to_str()) {
+                web::remove_site(&home, d);
+            }
         }
     } else {
         let project = config::load_current()?;
@@ -1026,6 +1124,7 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
 
     drop_dead_sites(&sup, &home, None)?;
     clear_orphan_server(&home, &sup)?;
+    // nginx first, so that nothing is passed on to an Apache that is gone.
     let server = match web::running(&sup)? {
         None => "not running".to_string(),
         Some((server, svc)) => {
@@ -1039,6 +1138,9 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
             }
         }
     };
+    if web::settle_apache(&home, &sup)? {
+        stopped.push(Server::Apache.name().to_string());
+    }
     // The database is shared like the web server: it goes down with the last site.
     if web::site_files(&home).is_empty() {
         sup.stop(watch::SERVICE, None, grace)?;
@@ -1092,6 +1194,33 @@ pub fn restart(link: bool, json: bool) -> Result<()> {
     print_up(link, json, installed)
 }
 
+/// After a command changed the litenv.toml of the current folder: a site that is up gets the change
+/// at once. False when it was not up.
+pub(crate) fn restart_if_up(file: &Path) -> Result<bool> {
+    let project = config::load(file)?;
+    let dir = file.parent().context("project folder")?;
+    let home = paths::home()?;
+    let up = |home: &Path| -> Result<bool> {
+        let (state, _) = site_state(home, &Supervisor::new(home), &project.domain, dir)?;
+        Ok(state != "stopped")
+    };
+    if !up(&home)? {
+        return Ok(false);
+    }
+    let restart = || -> Result<()> {
+        // Before `down`: a failed download must leave the site running.
+        install_missing(&project)?;
+        let _lock = proc::lock(&home)?;
+        // A site started with --no-hosts stays that way: a restart must not raise a UAC prompt.
+        let link = hosts::linked_domains()?.contains(&project.domain);
+        down_impl(false, false)?;
+        up_file(file, link)?;
+        Ok(())
+    };
+    restart().context("litenv.toml was changed, but the project could not be restarted")?;
+    Ok(true)
+}
+
 // ---------- ps ----------
 
 pub fn ps(json: bool) -> Result<()> {
@@ -1126,8 +1255,9 @@ pub fn ps(json: bool) -> Result<()> {
 
 pub fn logs(name: Option<&str>, lines: usize, follow: bool) -> Result<()> {
     let dir = paths::home()?.join("logs");
-    let default = match web::running(&Supervisor::new(paths::home()?))? {
-        Some((Server::Apache, _)) => "apache-error",
+    let project = config::load_current().ok();
+    let default = match project.and_then(|p| p.server) {
+        Some(s) if s == "apache" => "apache-error",
         _ => "nginx-error",
     };
     let name = name.unwrap_or(default);

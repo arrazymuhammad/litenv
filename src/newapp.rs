@@ -136,6 +136,18 @@ pub fn create(kind: &str, name: &str, link: bool, json_out: bool) -> Result<()> 
             );
         }
     }
+    // Composer would fail on these halfway through.
+    #[cfg(unix)]
+    if let Some(version) = install::installed_newest("php", None)? {
+        let more: &[&str] = match kind {
+            "laravel" => &["pdo_sqlite"],
+            _ => &["mysqli"],
+        };
+        let php = install::install_dir("php", &version)?;
+        if let Some(m) = crate::system_tools::missing_extensions(&php, &version, more) {
+            coded!(NOT_INSTALLED, "{}", m.message());
+        }
+    }
     let file = dir.join(config::FILE_NAME);
     let database = if kind == "laravel" {
         create_laravel(name)?;

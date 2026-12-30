@@ -1,7 +1,13 @@
 //! `litenv tray`: an icon next to the clock. Its menu runs the same commands a terminal would.
 
-use anyhow::{Result, bail};
-use serde_json::{Value, json};
+#![cfg_attr(not(windows), allow(dead_code))]
+
+use anyhow::Result;
+#[cfg(not(windows))]
+use anyhow::bail;
+use serde_json::Value;
+#[cfg(any(windows, test))]
+use serde_json::json;
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Action {
@@ -95,8 +101,10 @@ fn entries(projects: &[Value]) -> Vec<Entry> {
 }
 
 pub fn run(stop: bool, foreground: bool, json_out: bool) -> Result<()> {
-    if !cfg!(windows) {
-        bail!("the tray icon is Windows only");
+    #[cfg(not(windows))]
+    {
+        let _ = (stop, foreground, json_out);
+        bail!("the tray icon is Windows only; `litenv ui` does the same in a browser");
     }
     #[cfg(windows)]
     {
@@ -132,8 +140,8 @@ pub fn run(stop: bool, foreground: bool, json_out: bool) -> Result<()> {
                 "LitEnv is next to the clock now; right-click it. Close it with `litenv tray --stop`"
             );
         }
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(windows)]

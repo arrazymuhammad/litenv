@@ -1,4 +1,4 @@
-//! Things that touch the Windows account: start projects at login, and remove LitEnv's traces.
+//! Things that touch the user's account: start projects at login, and remove LitEnv's traces.
 
 use crate::{config, hosts, paths, stack, tls};
 use anyhow::{Context, Result, bail};
@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[cfg(windows)]
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// The registry value name. Overridable so a test does not touch a real entry.
@@ -14,6 +15,7 @@ fn value_name() -> String {
     std::env::var("LITENV_AUTOSTART_NAME").unwrap_or_else(|_| "LitEnv".into())
 }
 
+#[cfg(windows)]
 /// What reg.exe printed, or `None` if it failed.
 fn reg(args: &[&str]) -> Result<Option<String>> {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
@@ -27,10 +29,12 @@ fn reg(args: &[&str]) -> Result<Option<String>> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned()))
 }
 
+#[cfg(windows)]
 fn home_arg(home: &Path) -> String {
     format!("--home \"{}\"", home.display())
 }
 
+#[cfg(windows)]
 /// The login entry in reg.exe's answer starts the projects of `home`. There is one entry per Windows
 /// account, and it may belong to another LitEnv home.
 fn is_for_home(answer: &str, home: &Path) -> bool {
@@ -39,8 +43,44 @@ fn is_for_home(answer: &str, home: &Path) -> bool {
     !want.is_ascii() || answer.to_lowercase().contains(&want)
 }
 
+#[cfg(windows)]
 fn registered(home: &Path) -> Result<bool> {
     Ok(reg(&["query", RUN_KEY, "/v", &value_name()])?.is_some_and(|a| is_for_home(&a, home)))
+}
+
+/// The login entry on a Linux desktop: a file every desktop environment runs at login.
+#[cfg(unix)]
+fn entry_file() -> Result<PathBuf> {
+    let config = dirs::config_dir().context("no ~/.config")?;
+    Ok(config
+        .join("autostart")
+        .join(format!("{}.desktop", value_name().to_lowercase())))
+}
+
+/// An argument of `Exec=`. Characters that would need the specification's double escaping are refused.
+#[cfg(unix)]
+fn exec_arg(path: &Path) -> Result<String> {
+    let text = path.display().to_string();
+    if text.chars().any(|c| "\"`$\\".contains(c) || c.is_control()) {
+        bail!("a login entry cannot name {text}: it holds a quote, $, backslash or line break");
+    }
+    Ok(format!("\"{}\"", text.replace('%', "%%")))
+}
+
+#[cfg(unix)]
+fn desktop_entry(exe: &Path, home: &Path) -> Result<String> {
+    Ok(format!(
+        "[Desktop Entry]\nType=Application\nName=LitEnv\nComment=Starts your LitEnv projects\n\
+         Exec={} autostart run --home {}\nTerminal=false\n",
+        exec_arg(exe)?,
+        exec_arg(home)?
+    ))
+}
+
+#[cfg(unix)]
+fn registered(home: &Path) -> Result<bool> {
+    let want = format!("--home {}", exec_arg(home)?);
+    Ok(fs::read_to_string(entry_file()?).is_ok_and(|t| t.contains(&want)))
 }
 
 fn list_file(home: &Path) -> PathBuf {
@@ -71,19 +111,48 @@ fn project_dir() -> Result<PathBuf> {
 }
 
 /// The command Windows runs at login.
+#[cfg(windows)]
 fn login_command(exe: &Path, home: &Path) -> String {
     format!("\"{}\" autostart run {}", exe.display(), home_arg(home))
 }
 
+#[cfg(windows)]
+fn register(exe: &Path, home: &Path) -> Result<()> {
+    let command = login_command(exe, home);
+    let added = reg(&[
+        "add",
+        RUN_KEY,
+        "/v",
+        &value_name(),
+        "/t",
+        "REG_SZ",
+        "/d",
+        &command,
+        "/f",
+    ])?;
+    if added.is_none() {
+        bail!("could not write the login entry under {RUN_KEY}");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn register(exe: &Path, home: &Path) -> Result<()> {
+    let file = entry_file()?;
+    let text = desktop_entry(exe, home)?;
+    fs::create_dir_all(file.parent().context("autostart folder")?)?;
+    fs::write(&file, text).with_context(|| format!("writing {}", file.display()))
+}
+
 #[derive(clap::Subcommand)]
 pub enum Autostart {
-    /// Start this project when you log in to Windows
+    /// Start this project when you log in
     Enable,
     /// Stop starting this project at login
     Disable,
     /// Which projects start at login
     Status,
-    /// What Windows runs at login: `up` for every listed project
+    /// What runs at login: `up` for every listed project
     #[command(hide = true)]
     Run {
         #[arg(long)]
@@ -105,22 +174,7 @@ pub fn autostart(action: Autostart, json_out: bool) -> Result<()> {
                 list.push(dir);
             }
             save(&home, &list)?;
-            let command = login_command(&std::env::current_exe()?, &home);
-            if reg(&[
-                "add",
-                RUN_KEY,
-                "/v",
-                &value_name(),
-                "/t",
-                "REG_SZ",
-                "/d",
-                &command,
-                "/f",
-            ])?
-            .is_none()
-            {
-                bail!("could not write the login entry under {RUN_KEY}");
-            }
+            register(&std::env::current_exe()?, &home)?;
         }
         Autostart::Disable => {
             let dir = project_dir()?;
@@ -169,6 +223,16 @@ pub fn autostart(action: Autostart, json_out: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn remove_login_entry(home: &Path) -> Result<()> {
+    if registered(home)? {
+        let file = entry_file()?;
+        fs::remove_file(&file).with_context(|| format!("removing {}", file.display()))?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn remove_login_entry(home: &Path) -> Result<()> {
     if registered(home)? && reg(&["delete", RUN_KEY, "/v", &value_name(), "/f"])?.is_none() {
         bail!("could not remove the login entry under {RUN_KEY}");
@@ -245,7 +309,7 @@ pub fn purge(yes: bool, data: bool, json_out: bool) -> Result<()> {
                 println!("  hosts entry {d} (asks for administrator rights)");
             }
             if ca_trusted {
-                println!("  the trusted LitEnv CA (Windows asks to confirm)");
+                println!("  the trusted LitEnv CA (the system asks to confirm)");
             }
             if login {
                 println!("  the start-at-login entry");
@@ -277,7 +341,7 @@ pub fn purge(yes: bool, data: bool, json_out: bool) -> Result<()> {
                     "ca_trusted": ca_trusted, "login_entry": login })
         );
     } else {
-        println!("removed. `litenv.exe` itself and your projects are untouched");
+        println!("removed. litenv itself and your projects are untouched");
     }
     Ok(())
 }
@@ -285,6 +349,14 @@ pub fn purge(yes: bool, data: bool, json_out: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_login_entry_quotes_both_paths_and_refuses_what_it_cannot() {
+        let text = desktop_entry(Path::new("/a b/litenv"), Path::new("/h/50%")).unwrap();
+        assert!(text.contains("Exec=\"/a b/litenv\" autostart run --home \"/h/50%%\"\n"));
+        assert!(desktop_entry(Path::new("/a/$x"), Path::new("/h")).is_err());
+    }
 
     #[cfg(unix)]
     #[test]
@@ -319,6 +391,7 @@ mod tests {
         assert!(check_purge_home(d.path(), user).is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_login_entry_of_another_home_is_not_ours() {
         let answer = format!(
@@ -333,6 +406,7 @@ mod tests {
         assert!(!is_for_home(&answer, Path::new(r"C:\Users\K")));
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_login_command_quotes_both_paths() {
         assert_eq!(

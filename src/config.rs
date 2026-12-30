@@ -16,7 +16,7 @@ pub struct Project {
     /// Web root relative to the project folder
     #[serde(default = "default_root")]
     pub root: String,
-    /// nginx or apache. Without it the running one, else nginx.
+    /// nginx (default) or apache. Apache serves the site behind nginx.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
     #[serde(default)]
@@ -293,10 +293,14 @@ pub fn init(php: &[String], server: Option<&str>, app: Option<&str>, force: bool
         std::fs::write(&target, text).with_context(|| format!("writing {}", target.display()))?;
         load(&target).context("the updated file no longer loads; check it by hand")?;
         crate::projects::remember(&paths::home()?, &cwd)?;
+        println!("{} now uses {}", target.display(), now.join(" and "));
         println!(
-            "{} now uses {}\nnext: `litenv up`",
-            target.display(),
-            now.join(" and ")
+            "{}",
+            if crate::stack::restart_if_up(&target)? {
+                "restarted: it was running"
+            } else {
+                "next: `litenv up`"
+            }
         );
         return Ok(());
     }
@@ -413,12 +417,13 @@ pub fn use_version(tool: &str, version: &str, json: bool) -> Result<()> {
     let new = set_tool_version(&text, tool, version)?;
     std::fs::write(&file, new).with_context(|| format!("writing {}", file.display()))?;
     load(&file).context("the updated file no longer loads; check it by hand")?;
+    let restarted = crate::stack::restart_if_up(&file)?;
     if json {
         println!(
             "{}",
             serde_json::json!({
                 "ok": true, "tool": tool, "version": version,
-                "file": file, "installed": installed,
+                "file": file, "installed": installed, "restarted": restarted,
             })
         );
     } else {
@@ -427,6 +432,9 @@ pub fn use_version(tool: &str, version: &str, json: bool) -> Result<()> {
             file.display(),
             installed.join(", ")
         );
+        if restarted {
+            println!("restarted: it was running");
+        }
     }
     Ok(())
 }

@@ -117,6 +117,8 @@ pub const TOOLS: &[Tool] = &[
 pub enum Layout {
     /// A zip archive; a single top-level folder is stripped.
     Zip,
+    /// A .tar.gz with a single top-level folder, which is stripped. What Linux programs come in.
+    TarGz,
     /// One file, stored under this name.
     File(&'static str),
 }
@@ -207,6 +209,23 @@ pub fn resolve(c: &Client, tool: &str, req: Option<&str>) -> Result<Resolved> {
     }
     check_url(&r.urls[0], t.hosts)?;
     Ok(r)
+}
+
+// ---------- platform ----------
+
+/// Which of a vendor's file names is for this PC: Windows x64, Linux x64 or Linux arm64.
+pub(crate) fn pick_platform(
+    windows: &'static str,
+    x64: &'static str,
+    arm64: &'static str,
+) -> &'static str {
+    if cfg!(windows) {
+        windows
+    } else if cfg!(target_arch = "aarch64") {
+        arm64
+    } else {
+        x64
+    }
 }
 
 // ---------- version helpers ----------
@@ -469,6 +488,14 @@ fn resolve_phpmyadmin(c: &Client, req: Option<&str>) -> Result<Resolved> {
 
 // ---------- Node.js ----------
 
+/// What index.json calls the build for this PC, and what that file's name ends in.
+fn node_build() -> (&'static str, &'static str) {
+    (
+        pick_platform("win-x64-zip", "linux-x64", "linux-arm64"),
+        pick_platform("win-x64.zip", "linux-x64.tar.gz", "linux-arm64.tar.gz"),
+    )
+}
+
 pub fn pick_node(index: &str, req: Option<&str>) -> Result<String> {
     let v: Value = serde_json::from_str(index).context("parsing Node index.json")?;
     let list = v.as_array().context("index.json is not an array")?;
@@ -476,7 +503,7 @@ pub fn pick_node(index: &str, req: Option<&str>) -> Result<String> {
         let ver = e["version"].as_str().unwrap_or("").trim_start_matches('v');
         let has_zip = e["files"]
             .as_array()
-            .is_some_and(|f| f.iter().any(|x| x == "win-x64-zip"));
+            .is_some_and(|f| f.iter().any(|x| x == node_build().0));
         if ver.is_empty() || ver.contains('-') || !has_zip {
             continue;
         }
@@ -506,7 +533,7 @@ pub fn find_shasum(text: &str, file: &str) -> Option<String> {
 fn resolve_node(c: &Client, req: Option<&str>) -> Result<Resolved> {
     let index = get_text(c, "https://nodejs.org/dist/index.json")?;
     let version = pick_node(&index, req)?;
-    let file = format!("node-v{version}-win-x64.zip");
+    let file = format!("node-v{version}-{}", node_build().1);
     let sums = get_text(
         c,
         &format!("https://nodejs.org/dist/v{version}/SHASUMS256.txt"),
@@ -519,7 +546,11 @@ fn resolve_node(c: &Client, req: Option<&str>) -> Result<Resolved> {
         version,
         sha256,
         size: None,
-        layout: Layout::Zip,
+        layout: if cfg!(windows) {
+            Layout::Zip
+        } else {
+            Layout::TarGz
+        },
     })
 }
 
@@ -770,7 +801,11 @@ pub fn pick_meilisearch(json: &str) -> Result<(String, String, String, u64)> {
     if !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
         bail!("unexpected release name '{tag}'");
     }
-    let name = "meilisearch-windows-amd64.exe";
+    let name = pick_platform(
+        "meilisearch-windows-amd64.exe",
+        "meilisearch-linux-amd64",
+        "meilisearch-linux-aarch64",
+    );
     let a = v["assets"]
         .as_array()
         .and_then(|a| a.iter().find(|x| x["name"] == name))
@@ -803,7 +838,11 @@ fn resolve_meilisearch(c: &Client, req: Option<&str>) -> Result<Resolved> {
         urls: vec![dl],
         sha256,
         size: Some(size).filter(|s| *s > 0),
-        layout: Layout::File("meilisearch.exe"),
+        layout: Layout::File(pick_platform(
+            "meilisearch.exe",
+            "meilisearch",
+            "meilisearch",
+        )),
     })
 }
 
@@ -820,13 +859,15 @@ fn resolve_cloudflared(c: &Client, req: Option<&str>) -> Result<Resolved> {
     if !tag.chars().all(|c| c.is_ascii_digit() || c == '.') {
         bail!("unexpected release name '{tag}'");
     }
+    let name = pick_platform(
+        "cloudflared-windows-amd64.exe",
+        "cloudflared-linux-amd64",
+        "cloudflared-linux-arm64",
+    );
     let a = v["assets"]
         .as_array()
-        .and_then(|a| {
-            a.iter()
-                .find(|x| x["name"] == "cloudflared-windows-amd64.exe")
-        })
-        .context("cloudflared-windows-amd64.exe not in release assets")?;
+        .and_then(|a| a.iter().find(|x| x["name"] == name))
+        .with_context(|| format!("{name} not in release assets"))?;
     let sha = a["digest"]
         .as_str()
         .and_then(|d| d.strip_prefix("sha256:"))
@@ -842,7 +883,11 @@ fn resolve_cloudflared(c: &Client, req: Option<&str>) -> Result<Resolved> {
         ],
         sha256: sha.to_string(),
         size: a["size"].as_u64().filter(|s| *s > 0),
-        layout: Layout::File("cloudflared.exe"),
+        layout: Layout::File(pick_platform(
+            "cloudflared.exe",
+            "cloudflared",
+            "cloudflared",
+        )),
     })
 }
 
@@ -851,10 +896,15 @@ fn resolve_cloudflared(c: &Client, req: Option<&str>) -> Result<Resolved> {
 pub fn pick_mailpit(json: &str) -> Result<(String, String, String, u64)> {
     let v: Value = serde_json::from_str(json).context("parsing GitHub release")?;
     let tag = v["tag_name"].as_str().context("no tag_name")?;
+    let name = pick_platform(
+        "mailpit-windows-amd64.zip",
+        "mailpit-linux-amd64.tar.gz",
+        "mailpit-linux-arm64.tar.gz",
+    );
     let a = v["assets"]
         .as_array()
-        .and_then(|a| a.iter().find(|x| x["name"] == "mailpit-windows-amd64.zip"))
-        .context("mailpit-windows-amd64.zip not in release assets")?;
+        .and_then(|a| a.iter().find(|x| x["name"] == name))
+        .with_context(|| format!("{name} not in release assets"))?;
     let digest = a["digest"].as_str().context("asset has no digest")?;
     let sha = digest
         .strip_prefix("sha256:")
@@ -885,7 +935,11 @@ fn resolve_mailpit(c: &Client, req: Option<&str>) -> Result<Resolved> {
         urls: vec![dl],
         sha256,
         size: Some(size).filter(|s| *s > 0),
-        layout: Layout::Zip,
+        layout: if cfg!(windows) {
+            Layout::Zip
+        } else {
+            Layout::TarGz
+        },
     })
 }
 
@@ -964,7 +1018,9 @@ mod tests {
           {"version":"v26.15.1","files":["win-x64-zip"],"lts":"Lithium"},
           {"version":"v22.24.0","files":["win-x64-zip"],"lts":"Jod"},
           {"version":"v22.23.0","files":["win-x64-zip"],"lts":"Jod"},
-          {"version":"v21.0.0","files":["linux-x64"],"lts":false}]"#;
+          {"version":"v21.0.0","files":["osx-x64-tar"],"lts":false}]"#
+            .replace("win-x64-zip", node_build().0);
+        let idx = idx.as_str();
         assert_eq!(pick_node(idx, None).unwrap(), "26.15.1");
         assert_eq!(pick_node(idx, Some("22")).unwrap(), "22.24.0");
         assert_eq!(pick_node(idx, Some("22.23")).unwrap(), "22.23.0");
@@ -1058,6 +1114,7 @@ mod tests {
         assert!(pick_redis(r#"{"tag_name":"../x","assets":[]}"#).is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn mailpit_digest() {
         let j = r#"{"tag_name":"v1.35.1","assets":[

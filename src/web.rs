@@ -1,6 +1,6 @@
-//! The web server in front of the sites: nginx (default) or Apache, for projects that need `.htaccess`.
-//! One of the two runs per LitEnv home, because both want ports 80 and 443. The nginx config is in
-//! `webconf`; the Apache config is here.
+//! The web servers. nginx is always the one on ports 80 and 443. A project that needs `.htaccess` is
+//! served by Apache behind it: its site has a pair of ports of its own (HTTP and HTTPS), and nginx
+//! passes the domain on to them. The nginx config is in `webconf`; the Apache config is here.
 
 use crate::proc::{self, Supervisor, Svc};
 use crate::webconf::{self, Site, fwd};
@@ -19,9 +19,6 @@ pub enum Server {
 /// Arguments for our config, for a process running in the server's folder under `run`. Relative on
 /// purpose, as for nginx: the path of the LitEnv home may hold letters a command line cannot carry.
 const APACHE_ARGS: [&str; 4] = ["-d", ".", "-f", "httpd.conf"];
-
-/// The name the catch-all site goes by. Inside `.test`, so the LitEnv CA can issue its certificate.
-pub const UNKNOWN_HOST: &str = "unknown.litenv.test";
 
 impl Server {
     pub const ALL: [Server; 2] = [Server::Nginx, Server::Apache];
@@ -152,22 +149,6 @@ impl Server {
         }
     }
 
-    /// The port the generated config serves HTTPS on, if it does.
-    pub fn https_port(self, home: &Path) -> Option<u16> {
-        match self {
-            Server::Nginx => webconf::https_port(home),
-            Server::Apache => {
-                let text = fs::read_to_string(self.prefix(home).join("httpd.conf")).ok()?;
-                text.lines().find_map(|l| {
-                    l.strip_prefix("Listen 127.0.0.1:")?
-                        .strip_suffix(" https")?
-                        .parse()
-                        .ok()
-                })
-            }
-        }
-    }
-
     /// The text `up` waits for at `/__litenv/ping` is served from this file by Apache.
     fn ping_file(home: &Path, domain: &str) -> PathBuf {
         Server::Apache
@@ -177,42 +158,106 @@ impl Server {
     }
 }
 
-/// The server that is running now.
+/// The server on ports 80 and 443, if it is running.
 pub fn running(sup: &Supervisor) -> Result<Option<(Server, Svc)>> {
-    for server in Server::ALL {
-        if let Some(svc) = sup.running(server.name())? {
-            return Ok(Some((server, svc)));
-        }
-    }
-    Ok(None)
+    Ok(sup
+        .running(Server::Nginx.name())?
+        .map(|svc| (Server::Nginx, svc)))
 }
 
-/// The server a project gets: the one it names, else the one that is running, else nginx.
-pub fn wanted(sup: &Supervisor, project: &crate::config::Project) -> Result<Server> {
-    match &project.server {
-        Some(name) => Server::from_name(name),
-        None => Ok(running(sup)?.map_or(Server::Nginx, |(s, _)| s)),
-    }
+/// The server a project is served by: the one it names, else nginx.
+pub fn wanted(project: &crate::config::Project) -> Result<Server> {
+    project
+        .server
+        .as_deref()
+        .map_or(Ok(Server::Nginx), Server::from_name)
 }
 
-/// Every generated site config, of either server.
-pub fn site_files(home: &Path) -> Vec<PathBuf> {
-    Server::ALL
+/// The configs in one server's `sites/` folder.
+fn confs(server: Server, home: &Path) -> Vec<PathBuf> {
+    fs::read_dir(server.sites(home))
         .into_iter()
-        .flat_map(|s| fs::read_dir(s.sites(home)).into_iter().flatten().flatten())
+        .flatten()
+        .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "conf"))
         .collect()
 }
 
-/// The config of `domain`. A path that does not exist when the site is not up.
+/// One per site that is up. Every site has an nginx config, also one Apache serves.
+pub fn site_files(home: &Path) -> Vec<PathBuf> {
+    confs(Server::Nginx, home)
+}
+
+/// The nginx config of `domain`. A path that does not exist when the site is not up.
 pub fn vhost(home: &Path, domain: &str) -> PathBuf {
-    let name = format!("{domain}.conf");
-    Server::ALL
-        .into_iter()
-        .map(|s| s.sites(home).join(&name))
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| Server::Nginx.sites(home).join(name))
+    Server::Nginx.sites(home).join(format!("{domain}.conf"))
+}
+
+/// The Apache config of `domain`, which exists when Apache serves it.
+pub fn backend_file(home: &Path, domain: &str) -> PathBuf {
+    Server::Apache.sites(home).join(format!("{domain}.conf"))
+}
+
+/// Takes a site out of both servers.
+pub fn remove_site(home: &Path, domain: &str) {
+    let _ = fs::remove_file(vhost(home, domain));
+    let _ = fs::remove_file(backend_file(home, domain));
+}
+
+/// The ports Apache's sites listen on, without those of `except`.
+pub fn backend_ports(home: &Path, except: Option<&str>) -> Vec<u16> {
+    confs(Server::Apache, home)
+        .iter()
+        .filter(|f| except.is_none_or(|d| f.file_stem().is_none_or(|s| s != d)))
+        .filter_map(|f| fs::read_to_string(f).ok())
+        .flat_map(|text| listen_ports(&text))
+        .collect()
+}
+
+/// The ports of the `Listen` lines of a generated site config.
+fn listen_ports(text: &str) -> Vec<u16> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix("Listen 127.0.0.1:"))
+        .filter_map(|l| l.split(' ').next()?.parse().ok())
+        .collect()
+}
+
+/// The HTTP and HTTPS port `domain` has now, so that a second `up` keeps them.
+pub fn ports_of(home: &Path, domain: &str) -> Vec<u16> {
+    fs::read_to_string(backend_file(home, domain))
+        .map(|t| listen_ports(&t))
+        .unwrap_or_default()
+}
+
+/// Brings Apache in line with its configs: stopped when it has no site, else reloaded.
+pub fn settle_apache(home: &Path, sup: &Supervisor) -> Result<bool> {
+    let Some(svc) = sup.running(Server::Apache.name())? else {
+        return Ok(false);
+    };
+    if confs(Server::Apache, home).is_empty() {
+        Server::Apache.stop(home, sup, &svc)?;
+        return Ok(true);
+    }
+    Server::Apache.reload(home, &svc)?;
+    Ok(false)
+}
+
+/// An Apache started by an earlier LitEnv holds port 80 itself (its main config listens). It is
+/// stopped, and its sites have to be brought up again.
+pub fn retire_front_apache(home: &Path, sup: &Supervisor) -> Result<bool> {
+    let Some(svc) = sup.running(Server::Apache.name())? else {
+        return Ok(false);
+    };
+    let conf = Server::Apache.prefix(home).join("httpd.conf");
+    if !fs::read_to_string(conf).is_ok_and(|t| !listen_ports(&t).is_empty()) {
+        return Ok(false);
+    }
+    Server::Apache.stop(home, sup, &svc)?;
+    for file in confs(Server::Apache, home) {
+        let _ = fs::remove_file(file);
+    }
+    Ok(true)
 }
 
 // ---------- Apache config ----------
@@ -230,28 +275,12 @@ fn value(what: &str, p: &Path) -> Result<String> {
     Ok(v)
 }
 
-fn main_conf(
-    apache_dir: &Path,
-    home: &Path,
-    http: u16,
-    https: Option<(u16, &crate::tls::Leaf)>,
-) -> Result<String> {
+fn main_conf(apache_dir: &Path, home: &Path) -> Result<String> {
     let root = value("Apache folder", &apache_dir.join("Apache24"))?;
     let prefix = value("LitEnv home", &Server::Apache.prefix(home))?;
     let logs = value("LitEnv home", &home.join("logs"))?;
-    let https = match https {
-        None => String::new(),
-        Some((port, leaf)) => CONF_HTTPS
-            .replace("@PORT@", &port.to_string())
-            .replace("@HOST@", UNKNOWN_HOST)
-            .replace("@CERT@", &value("certificate", &leaf.cert)?)
-            .replace("@KEY@", &value("certificate key", &leaf.key)?),
-    };
     Ok(CONF
-        .replace("@HTTPS@", &https)
         .replace("@ROOT@", &root)
-        .replace("@HTTP@", &http.to_string())
-        .replace("@HOST@", UNKNOWN_HOST)
         .replace("@LOGS@", &logs)
         .replace("@PREFIX@", &prefix))
 }
@@ -260,7 +289,6 @@ const CONF: &str = r#"# Generated by litenv. Edits are overwritten the next time
 ServerRoot "@ROOT@"
 PidFile "@PREFIX@/httpd.pid"
 ServerName localhost
-Listen 127.0.0.1:@HTTP@
 ServerTokens Prod
 ErrorLog "@LOGS@/apache-error.log"
 LogLevel warn
@@ -311,36 +339,11 @@ SSLSessionCache "shmcb:@PREFIX@/ssl_cache(512000)"
     Require all denied
 </Directory>
 
-# A domain that is not up. Without this, Apache answers it with the first site it finds.
-<VirtualHost 127.0.0.1:@HTTP@>
-    ServerName @HOST@
-    DocumentRoot "@PREFIX@/empty"
-    RedirectMatch 404 ^
-    ErrorDocument 404 "No running LitEnv site for this name. Start it with: litenv up"
-    <Location />
-        Require all granted
-    </Location>
-</VirtualHost>
-@HTTPS@
+# Each site listens on its own ports, so that none can be reached by another's name.
 IncludeOptional "@PREFIX@/sites/*.conf"
 "#;
 
-const CONF_HTTPS: &str = r#"
-Listen 127.0.0.1:@PORT@ https
-<VirtualHost 127.0.0.1:@PORT@>
-    ServerName @HOST@
-    DocumentRoot "@ROOT@/htdocs"
-    SSLEngine on
-    SSLCertificateFile "@CERT@"
-    SSLCertificateKeyFile "@KEY@"
-    RedirectMatch 404 ^
-    <Location />
-        Require all granted
-    </Location>
-</VirtualHost>
-"#;
-
-/// The config of one site. The HTTP virtual host sits between marks, so that `share` can copy it.
+/// The config of one site: its ports, and a virtual host on each.
 pub fn apache_vhost(site: &Site, home: &Path) -> Result<String> {
     crate::config::check_domain(site.domain)?;
     if site.php_ports.is_empty() {
@@ -374,7 +377,7 @@ pub fn apache_vhost(site: &Site, home: &Path) -> Result<String> {
     let https = match site.tls {
         None => String::new(),
         Some((port, leaf)) => format!(
-            "<VirtualHost 127.0.0.1:{port}>\n{body}    SSLEngine on\n    SSLCertificateFile \"{}\"\n    SSLCertificateKeyFile \"{}\"\n    Protocols h2 http/1.1\n    SetEnv HTTPS on\n</VirtualHost>\n",
+            "Listen 127.0.0.1:{port} https\n<VirtualHost 127.0.0.1:{port}>\n{body}    SSLEngine on\n    SSLCertificateFile \"{}\"\n    SSLCertificateKeyFile \"{}\"\n    Protocols h2 http/1.1\n    SetEnv HTTPS on\n</VirtualHost>\n",
             value("certificate", &leaf.cert)?,
             value("certificate key", &leaf.key)?,
             body = body("https"),
@@ -389,7 +392,7 @@ pub fn apache_vhost(site: &Site, home: &Path) -> Result<String> {
         )
     };
     Ok(format!(
-        "# Generated by litenv for {domain}\n{project}\n{members}# http-begin\n<VirtualHost 127.0.0.1:{listen}>\n{body}</VirtualHost>\n# http-end\n{https}",
+        "# Generated by litenv for {domain}\n{project}\n{members}Listen 127.0.0.1:{listen} http\n<VirtualHost 127.0.0.1:{listen}>\n{body}    # nginx says so for a shared site that has no certificate of its own.\n    SetEnvIf X-Forwarded-Proto https HTTPS=on\n</VirtualHost>\n{https}",
         domain = site.domain,
         project = webconf::project_line(site.project),
         listen = site.listen_port,
@@ -454,19 +457,7 @@ fn write_apache(home: &Path, apache_dir: &Path, site: &Site) -> Result<PathBuf> 
         fs::create_dir_all(prefix.join(dir))?;
     }
     fs::create_dir_all(home.join("logs"))?;
-    // Apache may already hold the HTTPS port for another site when this one has none.
-    let port = site.tls.map(|(p, _)| p).or_else(|| server.https_port(home));
-    let fallback = match port {
-        Some(_) => Some(
-            crate::tls::ensure_ca(home)
-                .and_then(|ca| crate::tls::issue(home, ca, UNKNOWN_HOST))
-                .context("certificate for unknown names")?,
-        ),
-        None => None,
-    };
-    let https = port.zip(fallback.as_ref());
-    let conf = main_conf(apache_dir, home, site.listen_port, https)?;
-    fs::write(prefix.join("httpd.conf"), conf)?;
+    fs::write(prefix.join("httpd.conf"), main_conf(apache_dir, home)?)?;
     fs::write(
         Server::ping_file(home, site.domain),
         format!(
@@ -494,6 +485,7 @@ mod tests {
             nginx_dir: Path::new("C:/unused"),
             tls: None,
             app: None,
+            backend: None,
         }
     }
 
@@ -510,10 +502,11 @@ mod tests {
     }
 
     #[test]
-    fn the_main_config_refuses_unknown_names_first() {
-        let c = main_conf(Path::new("C:/apache"), Path::new("C:/h"), 80, None).unwrap();
-        assert!(c.find(UNKNOWN_HOST).unwrap() < c.find("IncludeOptional").unwrap());
-        assert!(!c.contains('@'), "{c}");
+    fn only_a_site_listens_and_its_ports_can_be_read_back() {
+        let c = main_conf(Path::new("C:/apache"), Path::new("C:/h")).unwrap();
+        assert!(listen_ports(&c).is_empty() && !c.contains('@'), "{c}");
+        let v = apache_vhost(&site(Path::new("D:/a/public")), Path::new("C:/h")).unwrap();
+        assert_eq!(listen_ports(&v), [80]);
     }
 
     #[test]

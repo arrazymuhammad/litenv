@@ -1,11 +1,11 @@
 # Writes the license notices of everything that is compiled into litenv.exe: the Rust crates and the C code
 # some of them carry. The texts come from the crate sources cargo has already downloaded for the build.
 #   powershell -File scripts\third-party.ps1 [-Out <file>]
-param([string]$Out = 'dist\THIRD-PARTY-LICENSES.txt')
+param([string]$Out = 'dist/THIRD-PARTY-LICENSES.txt', [string]$Target = 'x86_64-pc-windows-msvc')
 $ErrorActionPreference = 'Stop'
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 Set-Location (Split-Path -Parent $PSScriptRoot)
-$target = 'x86_64-pc-windows-msvc'
+$target = $Target
 
 # Normal dependencies only: build scripts, proc macros and test crates do not end up in the exe.
 $lines = cargo tree --locked --target $target -e 'normal,no-proc-macro' --prefix none --format '{p}'
@@ -24,7 +24,7 @@ $packages = @(($json | ConvertFrom-Json).packages |
 if ($packages.Count -ne $linked.Count) { throw "cargo tree lists $($linked.Count) crates, metadata matches $($packages.Count)" }
 
 # License files that sit below the crate root and belong to code that is compiled in.
-$nested = @{ 'ring' = 'third_party\fiat\LICENSE'; 'zstd-sys' = 'zstd\LICENSE' }
+$nested = @{ 'ring' = 'third_party/fiat/LICENSE'; 'zstd-sys' = 'zstd/LICENSE' }
 
 $index = @()
 $texts = [ordered]@{}
@@ -46,7 +46,7 @@ foreach ($p in $packages) {
 
 $rule = '=' * 78
 $body = @(
-    'Third-party software in litenv.exe'
+    'Third-party software in litenv'
     ''
     'The Rust standard library is covered in RUST-STANDARD-LIBRARY.html, next to this file.'
     'Crate | license | source'

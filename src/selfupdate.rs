@@ -39,7 +39,7 @@ fn pick(json: &str) -> Result<Release> {
     {
         bail!("the release tag '{tag}' is not a version");
     }
-    let zip_name = format!("litenv-{version}-windows-x64.zip");
+    let zip_name = package_name(version);
     let asset = |name: &str| -> Result<String> {
         release["assets"]
             .as_array()
@@ -55,6 +55,21 @@ fn pick(json: &str) -> Result<Release> {
         zip: asset(&zip_name)?,
         sum: asset(&format!("{zip_name}.sha256"))?,
     })
+}
+
+/// What the release file for this PC is called.
+fn package_name(version: &str) -> String {
+    let (os, kind) = if cfg!(windows) {
+        ("windows", "zip")
+    } else {
+        ("linux", "tar.gz")
+    };
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    };
+    format!("litenv-{version}-{os}-{arch}.{kind}")
 }
 
 fn newer(latest: &str, current: &str) -> bool {
@@ -113,7 +128,29 @@ fn replace(exe: &Path, new: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Takes `litenv`, and nothing else, out of the release archive.
+#[cfg(unix)]
+fn extract_exe(archive: &Path, to: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let gz = flate2::read::GzDecoder::new(File::open(archive)?);
+    let mut tar = tar::Archive::new(gz);
+    for entry in tar.entries().context("opening the release archive")? {
+        let mut entry = entry?;
+        let wanted = entry.header().entry_type().is_file()
+            && entry.path()?.file_name().is_some_and(|n| n == "litenv");
+        if wanted {
+            let mut out = File::create(to)
+                .with_context(|| format!("writing {} (is the folder writable?)", to.display()))?;
+            io::copy(&mut entry, &mut out)?;
+            out.set_permissions(fs::Permissions::from_mode(0o755))?;
+            return Ok(());
+        }
+    }
+    bail!("the release archive has no litenv")
+}
+
 /// Takes `litenv.exe`, and nothing else, out of the release zip.
+#[cfg(windows)]
 fn extract_exe(archive: &Path, to: &Path) -> Result<()> {
     let mut zip = zip::ZipArchive::new(File::open(archive)?).context("opening the release zip")?;
     let mut entry = zip
@@ -207,21 +244,27 @@ pub fn run(check: bool, json_out: bool) -> Result<()> {
 mod tests {
     use super::*;
 
-    const ONE: &str = r#"{"tag_name":"v0.2.0","assets":[
-        {"name":"litenv-0.2.0-windows-x64.zip","browser_download_url":"https://github.com/z"},
-        {"name":"litenv-0.2.0-windows-x64.zip.sha256","browser_download_url":"https://github.com/s"}]}"#;
+    fn one() -> String {
+        let zip = package_name("0.2.0");
+        format!(
+            r#"{{"tag_name":"v0.2.0","assets":[
+        {{"name":"{zip}","browser_download_url":"https://github.com/z"}},
+        {{"name":"{zip}.sha256","browser_download_url":"https://github.com/s"}}]}}"#
+        )
+    }
 
     #[test]
     fn a_release_is_read_alone_or_first_of_a_list() {
-        let r = pick(ONE).unwrap();
+        let one = one();
+        let r = pick(&one).unwrap();
         assert_eq!(
             (r.version.as_str(), r.zip.as_str()),
             ("0.2.0", "https://github.com/z")
         );
-        assert_eq!(pick(&format!("[{ONE}]")).unwrap(), r);
+        assert_eq!(pick(&format!("[{one}]")).unwrap(), r);
         assert!(pick("[]").is_err());
         assert!(pick(r#"{"tag_name":"v0.2.0","assets":[]}"#).is_err());
-        assert!(pick(&ONE.replace("v0.2.0\"", "v../x\"")).is_err());
+        assert!(pick(&one.replace("v0.2.0\"", "v../x\"")).is_err());
     }
 
     #[test]

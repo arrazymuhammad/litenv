@@ -21,7 +21,9 @@ pub struct Runtime {
 fn program_dir(tool: &str, dir: &Path) -> PathBuf {
     match tool {
         "mariadb" | "mysql" | "postgres" | "go" | "java" => dir.join("bin"),
-        "git" => dir.join("cmd"),
+        "git" if cfg!(windows) => dir.join("cmd"),
+        // The Linux archive of Node keeps its programs in bin.
+        "node" if cfg!(unix) => dir.join("bin"),
         _ => dir.to_path_buf(),
     }
 }
@@ -50,9 +52,21 @@ fn composer_shim(home: &Path, php: &str, composer: &str) -> Result<PathBuf> {
         .join(format!("php-{php}-composer-{composer}"));
     fs::create_dir_all(&dir)?;
     let (exe, phar) = (
-        format!("../../bin/php/{php}/php.exe"),
+        format!("../../bin/php/{php}/{}", paths::exe("php")),
         format!("../../bin/composer/{composer}/composer.phar"),
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let file = dir.join("composer");
+        fs::write(
+            &file,
+            format!("#!/bin/sh\nd=$(dirname \"$0\")\nexec \"$d/{exe}\" \"$d/{phar}\" \"$@\"\n"),
+        )?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755))?;
+        return Ok(dir);
+    }
+    #[allow(unreachable_code)]
     let win = |p: &str| p.replace('/', "\\");
     fs::write(
         dir.join("composer.bat"),
@@ -372,7 +386,12 @@ mod tests {
         let b = composer_shim(home.path(), "8.4.29", "2.11.4").unwrap();
         assert_ne!(a, b);
         for (dir, php) in [(&a, "8.3.38"), (&b, "8.4.29")] {
-            for file in ["composer.bat", "composer"] {
+            let files: &[&str] = if cfg!(windows) {
+                &["composer.bat", "composer"]
+            } else {
+                &["composer"]
+            };
+            for file in files {
                 let text = fs::read_to_string(dir.join(file)).unwrap();
                 assert!(text.contains(php) && text.is_ascii(), "{text}");
             }

@@ -86,7 +86,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "park",
-        about: "Serve every project folder inside a folder, each on <name>.test. Writes a litenv.toml where there is none. May show a Windows UAC prompt; set hosts=false to skip.",
+        about: "Serve every project folder inside a folder, each on <name>.test. Writes a litenv.toml where there is none. May ask for administrator rights (UAC or sudo); set hosts=false to skip.",
         params: &[
             (
                 "dir",
@@ -110,7 +110,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "new_app",
-        about: "Create a new app in <dir>\\<name> and bring it up. Takes several minutes. May show a Windows UAC prompt; set hosts=false to skip.",
+        about: "Create a new app in <dir>\\<name> and bring it up. Takes several minutes. May ask for administrator rights (UAC or sudo); set hosts=false to skip.",
         params: &[
             (
                 "dir",
@@ -143,7 +143,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "use",
-        about: "Pin an installed tool version for a project in litenv.toml. With mariadb, mysql or postgres it also adds the [db] section, which makes `up` start that server.",
+        about: "Pin an installed tool version for a project in litenv.toml. With mariadb, mysql or postgres it also adds the [db] section, which makes `up` start that server. A project that is up is restarted.",
         params: &[
             DIR,
             (
@@ -157,7 +157,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "up",
-        about: "Start the project's site, database, mail catcher and processes, downloading missing tools first (may take minutes). Linking the domain in the hosts file shows a Windows UAC prompt to the user the first time; set hosts=false to skip.",
+        about: "Start the project's site, database, mail catcher and processes, downloading missing tools first (may take minutes). Linking the domain in the hosts file asks the user for administrator rights (UAC or sudo) the first time; set hosts=false to skip.",
         params: &[
             DIR,
             (
@@ -477,7 +477,7 @@ fn handle(message: &Value) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "litenv", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "LitEnv runs PHP sites, databases and runtimes on this Windows PC. Start with `status` and `doctor`; `up` starts a project. Errors say which command fixes them; `litenv <command> --flag` is the tool of that name with that argument (--no-hosts: hosts=false, --yes: confirm=true). `litenv trust` and `litenv link` have no tool: ask the user to run them. `litenv.toml` is a plain file you can edit; `up` applies it.",
+                "instructions": "LitEnv runs PHP sites, databases and runtimes on this computer. Start with `status` and `doctor`; `up` starts a project. Errors say which command fixes them; `litenv <command> --flag` is the tool of that name with that argument (--no-hosts: hosts=false, --yes: confirm=true). `litenv trust` and `litenv link` have no tool: ask the user to run them. `litenv.toml` is a plain file you can edit; `up` applies it.",
             }))
         }
         "ping" => ok(json!({})),

@@ -4,7 +4,7 @@
 
 use crate::error::coded;
 use crate::proc::{self, Supervisor, Svc};
-use crate::{config, install, runtime, stack};
+use crate::{config, install, paths, runtime, stack};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::fs;
@@ -302,7 +302,7 @@ pub fn start_mail(home: &Path, sup: &Supervisor) -> Result<(Svc, bool)> {
             );
         }
     }
-    let exe = install::install_dir(MAILPIT, &version)?.join("mailpit.exe");
+    let exe = install::install_dir(MAILPIT, &version)?.join(paths::exe("mailpit"));
     let data = home.join("data").join("mailpit");
     fs::create_dir_all(&data)?;
     // Without the two addresses Mailpit listens on every interface.
@@ -341,13 +341,17 @@ pub fn start_redis(home: &Path, sup: &Supervisor) -> Result<(Svc, bool)> {
             "redis is not installed. Fix: litenv install redis"
         );
     };
+    #[cfg(unix)]
+    if let Some((what, fix)) = stack::linux_port_problem(REDIS_PORT) {
+        coded!(PORT_IN_USE, "{what}. Fix: {fix}");
+    }
     if stack::port_busy(REDIS_PORT) {
         coded!(
             PORT_IN_USE,
             "port {REDIS_PORT} (redis) is already in use; stop what holds it and try again"
         );
     }
-    let exe = install::install_dir(REDIS, &version)?.join("redis-server.exe");
+    let exe = install::install_dir(REDIS, &version)?.join(paths::exe("redis-server"));
     let data = home.join("data").join("redis");
     fs::create_dir_all(&data)?;
     // No paths: this build reads Windows paths wrongly, and the data folder is its working folder.
@@ -374,7 +378,7 @@ pub fn start_redis(home: &Path, sup: &Supervisor) -> Result<(Svc, bool)> {
 /// Asks Redis to save and exit; it is terminated if that does not work.
 pub fn stop_redis(sup: &Supervisor) -> Result<bool> {
     let ask = sup.running(REDIS)?.and_then(|svc| {
-        let cli = Path::new(&svc.exe).with_file_name("redis-cli.exe");
+        let cli = Path::new(&svc.exe).with_file_name(paths::exe("redis-cli"));
         cli.is_file().then(|| {
             let mut c = Command::new(cli);
             c.args(["-h", "127.0.0.1", "-p", "6379", "shutdown"]);
@@ -411,7 +415,7 @@ pub fn start_meili(home: &Path, sup: &Supervisor) -> Result<(Svc, bool)> {
             "port {MEILI_PORT} (meilisearch) is already in use; stop what holds it and try again"
         );
     }
-    let exe = install::install_dir(MEILI, &version)?.join("meilisearch.exe");
+    let exe = install::install_dir(MEILI, &version)?.join(paths::exe("meilisearch"));
     let data = meili_data(home, &version);
     fs::create_dir_all(&data)?;
     // Its database, dumps and snapshots stay in the working folder.

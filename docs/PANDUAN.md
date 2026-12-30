@@ -1,0 +1,227 @@
+# Panduan pakai LitEnv
+
+LitEnv menjalankan project PHP di laptop lu dengan alamat `https://namaproject.test`, lengkap dengan database. Semua lewat satu perintah: `litenv`.
+
+Perintah di panduan ini jalan di Git Bash maupun PowerShell. Ketik di terminal, di dalam folder project.
+
+## 1. Jalanin project pertama
+
+```bash
+cd /d/project/tokoku      # folder yang isinya index.php atau public/index.php
+litenv init               # bikin file litenv.toml
+litenv trust              # sekali seumur laptop, klik Yes, supaya https jalan
+litenv up                 # nyalain; klik Yes kalau Windows minta izin edit hosts
+```
+
+Buka `https://tokoku.test`. Selesai.
+
+`litenv up` mendownload PHP dan nginx kalau belum ada. Kalau mau versi PHP tertentu: `litenv init php8.2`.
+
+## 2. Perintah harian
+
+| Mau apa | Perintah |
+|---|---|
+| Nyalain project ini | `litenv up` |
+| Matiin project ini | `litenv down` |
+| Matiin semuanya | `litenv down --all` |
+| Restart (setelah ubah `litenv.toml`) | `litenv restart` |
+| Lihat semua project dan statusnya | `litenv projects` |
+| Buka dashboard di browser | `litenv ui` |
+| Ada yang error | `litenv doctor` |
+| Lihat log error | `litenv logs` |
+
+`up`, `down`, dan `restart` bekerja untuk project di folder tempat lu berada. Project tetap jalan walaupun terminalnya ditutup. Setelah laptop restart, jalankan `litenv up` lagi (atau lihat bagian 9).
+
+Kalau males ngetik, `litenv ui` kasih halaman dengan tombol nyala/mati untuk tiap project.
+
+## 3. Pakai database
+
+Di folder project:
+
+```bash
+litenv install mariadb 12.3     # sekali aja; lewati kalau sudah ada
+litenv use mariadb 12.3         # nulis bagian [db] ke litenv.toml, restart kalau lagi nyala
+litenv up
+litenv db create                # bikin database bernama sama dengan project
+```
+
+Isi `litenv.toml` setelah itu:
+
+```toml
+name = "tokoku"
+domain = "tokoku.test"
+root = "public"          # "." kalau index.php ada di folder project langsung
+
+[php]
+version = "8.4"
+
+[db]
+engine = "mariadb"
+version = "12.3"
+```
+
+Data koneksi untuk aplikasi lu:
+
+| | |
+|---|---|
+| Host | `127.0.0.1` |
+| Port | `3306` |
+| User | `root` |
+| Password | kosong |
+| Database | nama project, tanda `-` jadi `_` (`toko-ku` jadi `toko_ku`) |
+
+Contoh di PHP biasa:
+
+```php
+$pdo = new PDO('mysql:host=127.0.0.1;port=3306;dbname=tokoku', 'root', '');
+```
+
+**Laravel:** tambahkan `write_env = true` di bawah `[db]`, lalu `litenv db create` mengisi `DB_*` di `.env` sendiri.
+
+**PostgreSQL:** `litenv install postgres`, lalu `litenv use postgres <versi yang terpasang>`. Port `5432`, user `postgres`.
+
+### Lihat isi database (phpMyAdmin)
+
+```bash
+litenv install phpmyadmin
+```
+
+Buka `https://phpmyadmin.test`, langsung masuk tanpa login. Kalau suatu saat mati, jalankan perintah yang sama lagi.
+
+### Import, backup, restore
+
+```bash
+litenv db restore dump.sql --yes     # masukkan file .sql ke database project
+litenv db backup                     # simpan database project ke file .sql
+litenv db list                       # daftar database
+litenv db drop namadb --yes          # HAPUS database beserta isinya
+```
+
+`restore` bisa menimpa tabel yang sudah ada. Jalankan hanya untuk file `.sql` yang lu percaya.
+
+## 4. Banyak project sekaligus
+
+Kalau semua project ada dalam satu folder:
+
+```bash
+litenv park /d/project --dry-run     # lihat dulu apa yang bakal dijalankan
+litenv park /d/project               # tiap subfolder jadi https://<namafolder>.test
+```
+
+Folder yang belum punya `litenv.toml` akan dibuatkan. Jalankan lagi kalau lu nambah project.
+
+## 5. Bikin project baru
+
+WordPress:
+
+```bash
+litenv install php 8.4
+litenv install nginx
+litenv install mariadb
+litenv new wordpress blog
+```
+
+Laravel (butuh PHP, nginx, dan Composer terpasang):
+
+```bash
+litenv install php 8.4
+litenv install nginx
+litenv install composer
+litenv new laravel toko
+```
+
+Folder project dibuat di tempat lu berada.
+
+## 6. Composer, artisan, Node
+
+Awali perintahnya dengan `litenv run` supaya memakai versi milik project:
+
+```bash
+litenv run php -v
+litenv run composer install
+litenv run php artisan migrate
+```
+
+Node, kalau project butuh:
+
+```bash
+litenv install node
+litenv use node 24          # sesuaikan dengan versi yang terpasang
+litenv run npm install
+```
+
+Versi yang terpasang bisa dilihat dengan `litenv status`. Daftar yang bisa diinstall: `litenv install --list`.
+
+## 7. Ganti versi PHP
+
+```bash
+litenv install php 8.2
+litenv use php 8.2
+```
+
+`use` langsung restart project-nya kalau lagi nyala. Restart manual (`litenv restart`) cuma perlu kalau lu ngedit `litenv.toml` sendiri.
+
+## Pakai Apache (untuk project yang butuh .htaccess)
+
+Defaultnya nginx, yang tidak membaca `.htaccess`. Kalau project butuh Apache, tambahkan `server = "apache"` di `litenv.toml`, di atas `[php]`:
+
+```toml
+name = "tokoku"
+domain = "tokoku.test"
+root = "public"
+server = "apache"
+
+[php]
+version = "8.4"
+```
+
+Lalu, di folder project itu:
+
+```bash
+litenv restart     # kalau belum pernah dinyalain: litenv up
+```
+
+Pertama kali sekalian download Apache, sekitar 15 MB.
+
+Untuk project baru: `litenv init --server apache`.
+
+Project Apache dan nginx bisa nyala bersamaan, dan alamatnya tetap tanpa nomor port (`https://tokoku.test`). nginx yang memegang port 80 dan 443, lalu meneruskan domain project Apache ke Apache. Balik ke nginx: hapus baris `server`, lalu `litenv restart`.
+
+## 8. Pindahan dari Laragon
+
+```bash
+litenv import laragon                          # cuma nampilin rencana
+litenv import laragon --apply --databases      # bikin litenv.toml dan dump database MySQL
+```
+
+`--databases` butuh MySQL Laragon sedang menyala. Matikan Laragon sebelum `litenv up`, karena keduanya rebutan port 80.
+
+## 9. Tambahan
+
+| Mau apa | Perintah |
+|---|---|
+| Project ini nyala otomatis saat login Windows | `litenv autostart enable` |
+| Ikon di dekat jam | `litenv tray` |
+| Kasih link publik sementara ke orang lain | `litenv install cloudflared`, lalu `litenv share` |
+| Matikan link publik | `litenv share --stop` |
+| Update LitEnv | `litenv self-update` |
+| Info versi | `litenv --version` |
+
+Siapa pun yang punya link dari `share` bisa membuka situs lu. Matikan `APP_DEBUG` dulu.
+
+## 10. Kalau bermasalah
+
+1. `litenv doctor`: nunjukin apa yang salah dan cara benerinnya.
+2. `litenv doctor --fix`: benerin yang aman secara otomatis.
+3. `litenv logs`: error dari nginx. Log lain: `litenv ps` untuk lihat namanya, lalu `litenv logs <nama>`.
+
+| Gejala | Penyebab yang sering |
+|---|---|
+| `there is no litenv.toml in this folder` | Salah folder, atau belum `litenv init` |
+| Port 80 dipakai | Laragon, IIS, atau Apache lain masih jalan |
+| Browser bilang sertifikat tidak aman | Belum `litenv trust` (tutup dan buka lagi browsernya setelah itu) |
+| PHP atau Apache gagal start karena DLL | Pasang Visual C++ Redistributable terbaru: https://aka.ms/vc14/vc_redist.x64.exe |
+| Halaman 404 | `root` di `litenv.toml` menunjuk folder yang salah |
+| Ekstensi PHP kurang | Tambahkan di `litenv.toml`: `[php]` lalu `extensions = ["ldap"]`, lalu `litenv restart` |
+
+Bantuan untuk satu perintah: `litenv <perintah> --help`, misalnya `litenv db --help`.

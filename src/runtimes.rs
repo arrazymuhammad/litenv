@@ -1,7 +1,7 @@
 //! Providers for the runtimes beyond PHP. Each reads the vendor's own index, which publishes the
 //! SHA-256 (sources: docs/SOURCES.md).
 
-use crate::registry::{Layout, Resolved, get_text, matches_req, parse_ver};
+use crate::registry::{Layout, Resolved, get_text, matches_req, parse_ver, pick_platform};
 use anyhow::{Context, Result, bail};
 use reqwest::blocking::Client;
 use serde_json::Value;
@@ -15,6 +15,14 @@ fn resolved(tool: &'static str, version: String, url: String, sha256: String) ->
         size: None,
         layout: Layout::Zip,
     }
+}
+
+/// The Linux downloads of these vendors are .tar.gz where Windows gets a zip.
+fn tarred(mut r: Resolved) -> Resolved {
+    if cfg!(unix) {
+        r.layout = Layout::TarGz;
+    }
+    r
 }
 
 fn parse(json: &str, what: &str) -> Result<Value> {
@@ -36,9 +44,13 @@ pub fn pick_go(json: &str, req: Option<&str>) -> Result<(String, String, String)
         if r["stable"] != true || !req.is_none_or(|q| matches_req(version, q)) {
             continue;
         }
+        let (os, arch) = (
+            pick_platform("windows", "linux", "linux"),
+            pick_platform("amd64", "amd64", "arm64"),
+        );
         let file = r["files"].as_array().and_then(|f| {
             f.iter()
-                .find(|f| f["os"] == "windows" && f["arch"] == "amd64" && f["kind"] == "archive")
+                .find(|f| f["os"] == os && f["arch"] == arch && f["kind"] == "archive")
         });
         if let Some(f) = file {
             return Ok((
@@ -56,12 +68,8 @@ pub fn go(c: &Client, req: Option<&str>) -> Result<Resolved> {
     let all = if req.is_some() { "&include=all" } else { "" };
     let json = get_text(c, &format!("https://go.dev/dl/?mode=json{all}"))?;
     let (version, file, sha) = pick_go(&json, req)?;
-    Ok(resolved(
-        "go",
-        version,
-        format!("https://go.dev/dl/{file}"),
-        sha,
-    ))
+    let url = format!("https://go.dev/dl/{file}");
+    Ok(tarred(resolved("go", version, url, sha)))
 }
 
 // ---------- GitHub releases (Bun, MinGit) ----------
@@ -112,7 +120,12 @@ fn github(
 }
 
 fn bun_version(tag: &str, asset: &str) -> Option<String> {
-    (asset == "bun-windows-x64.zip").then(|| tag.trim_start_matches("bun-v").to_string())
+    let name = pick_platform(
+        "bun-windows-x64.zip",
+        "bun-linux-x64.zip",
+        "bun-linux-aarch64.zip",
+    );
+    (asset == name).then(|| tag.trim_start_matches("bun-v").to_string())
 }
 
 fn mingit_version(_tag: &str, asset: &str) -> Option<String> {
@@ -152,7 +165,12 @@ pub fn deno(c: &Client, req: Option<&str>) -> Result<Resolved> {
     if !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
         bail!("'{version}' is not a Deno version");
     }
-    let url = format!("https://dl.deno.land/release/v{version}/deno-x86_64-pc-windows-msvc.zip");
+    let target = pick_platform(
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+    );
+    let url = format!("https://dl.deno.land/release/v{version}/deno-{target}.zip");
     let sum = get_text(c, &format!("{url}.sha256sum"))?;
     let sha = sum
         .split_whitespace()
@@ -192,8 +210,10 @@ pub fn java(c: &Client, req: Option<&str>) -> Result<Resolved> {
     if major.is_empty() || !major.chars().all(|c| c.is_ascii_digit()) {
         bail!("give a Java version like 21 or 25");
     }
+    let arch = pick_platform("x64", "x64", "aarch64");
+    let os = pick_platform("windows", "linux", "linux");
     let url = format!(
-        "https://api.adoptium.net/v3/assets/latest/{major}/hotspot?architecture=x64&image_type=jdk&os=windows&vendor=eclipse"
+        "https://api.adoptium.net/v3/assets/latest/{major}/hotspot?architecture={arch}&image_type=jdk&os={os}&vendor=eclipse"
     );
     let (version, url, sha) = pick_temurin(&get_text(c, &url)?)?;
     if let Some(r) = req
@@ -201,7 +221,7 @@ pub fn java(c: &Client, req: Option<&str>) -> Result<Resolved> {
     {
         bail!("Temurin only offers the newest build of each major: that is {version}");
     }
-    Ok(resolved("java", version, url, sha))
+    Ok(tarred(resolved("java", version, url, sha)))
 }
 
 // ---------- Python ----------
@@ -264,6 +284,7 @@ pub fn python(c: &Client, req: Option<&str>) -> Result<Resolved> {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn go_takes_the_windows_zip_of_a_stable_release() {
         let j = r#"[{"version":"go1.28rc1","stable":false,"files":[]},
@@ -282,6 +303,7 @@ mod tests {
         assert!(pick_go(j, Some("1.26")).is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn github_picks_the_plain_windows_assets() {
         let j = r#"[{"tag_name":"v2.57.0-rc0.windows.1","prerelease":true,"assets":[{"name":"MinGit-2.57.0-64-bit.zip","digest":"sha256:00","browser_download_url":"u0"}]},

@@ -32,10 +32,11 @@ pub(crate) fn needed(project: &config::Project) -> Vec<(String, Option<String>)>
         out.push(("php".to_string(), Some(php.version.clone())));
     }
     if php.is_some() || project.app.is_some() {
-        let server = crate::paths::home()
-            .and_then(|h| crate::web::wanted(&Supervisor::new(h), project))
-            .map_or("nginx", |s| s.name());
-        out.push((server.to_string(), None));
+        out.push(("nginx".to_string(), None));
+        // Apache serves the site behind nginx.
+        if project.server.as_deref() == Some("apache") {
+            out.push(("apache".to_string(), None));
+        }
     }
     if let Some(db) = &project.db
         && crate::db::Engine::from_name(&db.engine).is_some()
@@ -127,6 +128,33 @@ fn check_php() -> Option<Check> {
             }
         }
     })
+}
+
+/// A distribution's PHP loads only the extensions whose packages are installed.
+#[cfg(unix)]
+fn check_extensions() -> Option<Check> {
+    let file = config::find_file()?;
+    let project = config::load(&file).ok()?;
+    let php = project.php.as_ref().map(|p| p.version.as_str());
+    let found = install::installed_newest("php", php).ok()??;
+    let dir = install::install_dir("php", &found).ok()?;
+    let name = "php extensions".to_string();
+    Some(
+        match crate::system_tools::project_missing(&project, file.parent()?, &dir, &found) {
+            None => Check {
+                name,
+                ok: true,
+                detail: "the common ones are there".into(),
+                fix: None,
+            },
+            Some(m) => Check {
+                name,
+                ok: false,
+                detail: format!("not loaded: {}", m.extensions.join(", ")),
+                fix: Some(m.fix),
+            },
+        },
+    )
 }
 
 /// Services that are recorded but no longer running (crashed, or the PC restarted).
@@ -223,6 +251,8 @@ pub fn run(json: bool, fix: bool) -> Result<()> {
     checks.push(check_services(&sup));
     checks.extend(check_project());
     checks.extend(check_php());
+    #[cfg(unix)]
+    checks.extend(check_extensions());
 
     let all_ok = checks.iter().all(|c| c.ok);
     if json {

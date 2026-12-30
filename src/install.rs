@@ -70,7 +70,7 @@ pub fn run(tool: &str, version: Option<&str>, dry_run: bool, link: bool, json: b
         .and_then(|p| p.php.map(|x| x.version));
     let req = version.or(from_project.as_deref());
     #[cfg(unix)]
-    {
+    if !crate::system_tools::downloads(tool) {
         if dry_run {
             bail!("--dry-run shows a download; on Linux {tool} comes from your distribution");
         }
@@ -162,7 +162,7 @@ pub fn ensure(tool: &str, req: Option<&str>) -> Result<(String, bool)> {
         return Ok((v, false));
     }
     #[cfg(unix)]
-    {
+    if !crate::system_tools::downloads(tool) {
         let (version, _, already) = crate::system_tools::adopt(tool, req)?;
         return Ok((version, !already));
     }
@@ -198,6 +198,11 @@ pub fn installed_newest(tool: &str, req: Option<&str>) -> Result<Option<String>>
     Ok(installed_versions(&paths::bin_dir()?, tool)
         .into_iter()
         .find(|v| req.is_none_or(|r| registry::matches_req(v, r))))
+}
+
+/// Every installed version of `tool`, newest first.
+pub fn installed_all(tool: &str) -> Result<Vec<String>> {
+    Ok(installed_versions(&paths::bin_dir()?, tool))
 }
 
 /// Installed versions of `tool` that match a version or series.
@@ -611,9 +616,13 @@ fn publish(r: &Resolved, archive: &Path, dest: &Path) -> Result<()> {
     fs::create_dir_all(&tmp)?;
     let res = match &r.layout {
         Layout::Zip => extract_zip(archive, &tmp),
+        #[cfg(unix)]
+        Layout::TarGz => extract_tar_gz(archive, &tmp),
+        #[cfg(not(unix))]
+        Layout::TarGz => bail!("this kind of archive is only used on Linux"),
         Layout::File(name) => fs::copy(archive, tmp.join(name))
-            .map(|_| ())
-            .map_err(Into::into),
+            .map_err(anyhow::Error::from)
+            .and_then(|_| make_executable(&tmp.join(name))),
     };
     if let Err(e) = res {
         let _ = fs::remove_dir_all(&tmp);
@@ -627,6 +636,104 @@ fn publish(r: &Resolved, archive: &Path, dest: &Path) -> Result<()> {
         return Err(e).context("moving the extracted files into place");
     }
     Ok(())
+}
+
+/// Windows runs a program for its name; elsewhere it also has to be marked as one.
+#[cfg(unix)]
+fn make_executable(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn make_executable(_: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// Unpacks a .tar.gz, stripping the top folder if everything is in one. Links are made last, so nothing is ever written through
+/// one, and a link may not point outside `dest`.
+#[cfg(unix)]
+pub fn extract_tar_gz(archive: &Path, dest: &Path) -> Result<()> {
+    let open = || -> Result<_> {
+        Ok(tar::Archive::new(flate2::read::GzDecoder::new(File::open(
+            archive,
+        )?)))
+    };
+    // Some archives have a top folder, some (Mailpit) do not.
+    let mut names = Vec::new();
+    for entry in open()?.entries().context("not a valid .tar.gz archive")? {
+        names.push(plain(&entry?.path()?));
+    }
+    names.retain(|n| !n.as_os_str().is_empty());
+    let skip = usize::from(common_root(&names));
+    let gz = flate2::read::GzDecoder::new(File::open(archive)?);
+    let mut tar = tar::Archive::new(gz);
+    let (mut links, mut total) = (Vec::new(), 0u64);
+    for entry in tar.entries().context("not a valid .tar.gz archive")? {
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+        let rel: PathBuf = plain(&path).components().skip(skip).collect();
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+            bail!("unsafe path in archive: {}", path.display());
+        }
+        total += entry.size();
+        if total > MAX_UNPACKED {
+            bail!("archive unpacks to more than {MAX_UNPACKED} bytes; refusing");
+        }
+        let kind = entry.header().entry_type();
+        let target = dest.join(&rel);
+        if kind.is_symlink() {
+            let to = entry.link_name()?.context("a link without a target")?;
+            if !stays_inside(&rel, &to) {
+                bail!("unsafe link in archive: {}", path.display());
+            }
+            links.push((to.into_owned(), target));
+        } else if kind.is_dir() {
+            fs::create_dir_all(&target)?;
+        } else if kind.is_file() {
+            if let Some(p) = target.parent() {
+                fs::create_dir_all(p)?;
+            }
+            entry.unpack(&target)?;
+        } else {
+            bail!("unexpected entry in archive: {}", path.display());
+        }
+    }
+    for (to, link) in links {
+        if let Some(p) = link.parent() {
+            fs::create_dir_all(p)?;
+        }
+        std::os::unix::fs::symlink(to, &link)
+            .with_context(|| format!("linking {}", link.display()))?;
+    }
+    Ok(())
+}
+
+/// The path without its `./` parts.
+#[cfg(unix)]
+fn plain(path: &Path) -> PathBuf {
+    path.components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .collect()
+}
+
+/// Whether a link at `rel` pointing to `to` stays in the folder `rel` is relative to.
+#[cfg(unix)]
+fn stays_inside(rel: &Path, to: &Path) -> bool {
+    let mut depth = rel.components().count() - 1;
+    to.components().all(|c| match c {
+        Component::Normal(_) => {
+            depth += 1;
+            true
+        }
+        Component::ParentDir => depth.checked_sub(1).map(|d| depth = d).is_some(),
+        Component::CurDir => true,
+        _ => false,
+    })
 }
 
 pub fn extract_zip(archive: &Path, dest: &Path) -> Result<()> {
@@ -669,6 +776,9 @@ pub fn extract_zip(archive: &Path, dest: &Path) -> Result<()> {
                 fs::create_dir_all(p)?;
             }
             io::copy(&mut f, &mut File::create(&target)?)?;
+            if f.unix_mode().is_some_and(|m| m & 0o111 != 0) {
+                make_executable(&target)?;
+            }
         }
     }
     Ok(())
@@ -952,5 +1062,18 @@ mod tests {
             sha256_file(&p).unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tar_tests {
+    use super::*;
+
+    #[test]
+    fn links_may_not_leave_the_folder() {
+        let at = Path::new("bin/npm");
+        assert!(stays_inside(at, Path::new("../lib/npm-cli.js")));
+        assert!(!stays_inside(at, Path::new("../../etc/passwd")));
+        assert!(!stays_inside(at, Path::new("/etc/passwd")));
     }
 }

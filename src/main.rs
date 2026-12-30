@@ -1,3 +1,4 @@
+mod about;
 mod config;
 mod db;
 mod dbcmd;
@@ -70,7 +71,7 @@ enum Command {
         #[arg(long)]
         fix: bool,
     },
-    /// Trust the LitEnv CA so https://*.test works (once; Windows asks to confirm)
+    /// Trust the LitEnv CA so https://*.test works (once; asks for confirmation or sudo)
     Trust {
         #[arg(long)]
         json: bool,
@@ -298,7 +299,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Start projects when you log in to Windows
+    /// Start projects when you log in
     Autostart {
         #[command(subcommand)]
         action: system::Autostart,
@@ -339,6 +340,14 @@ enum Command {
 }
 
 fn main() {
+    // Ahead of clap, which only knows how to print the one line.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let version = |a: &String| a == "--version" || a == "-V";
+    match args.as_slice() {
+        [a] if version(a) => return about::run(false),
+        [a, b] if version(a) && b == "--json" => return about::run(true),
+        _ => {}
+    }
     let cli = Cli::parse();
     let json = matches!(
         &cli.command,

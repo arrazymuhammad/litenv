@@ -5,6 +5,7 @@
 use crate::error::coded;
 use crate::{install, registry};
 use anyhow::{Context, Result, bail};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,6 +20,13 @@ fn version_in(text: &str) -> Option<String> {
     let from = if let Some((_, rest)) = line.split_once("nginx/") {
         rest
     } else if let Some((_, rest)) = line.split_once("(PostgreSQL) ") {
+        rest
+    } else if let Some((_, rest)) = line.split_once(" v=") {
+        rest
+    } else if let Some(rest) = line
+        .strip_prefix("git version ")
+        .or_else(|| line.strip_prefix("Python "))
+    {
         rest
     } else if line.contains("MariaDB") {
         line.split_once("Ver ")?.1
@@ -125,15 +133,170 @@ fn postgres() -> Vec<(String, Links)> {
         .collect()
 }
 
+/// Tools that are downloaded here as on Windows, from their makers. The rest come from the distribution.
+pub fn downloads(tool: &str) -> bool {
+    !matches!(
+        tool,
+        "php" | "nginx" | "apache" | "mariadb" | "mysql" | "postgres" | "redis" | "python" | "git"
+    )
+}
+
+fn git() -> Vec<(String, Links)> {
+    let program = PathBuf::from("/usr/bin/git");
+    let Some(version) = ask(&program, "--version") else {
+        return Vec::new();
+    };
+    vec![(version, vec![("git", program)])]
+}
+
+/// Every `python3.N` the distribution has. pip belongs to the one `python3` points to.
+fn python() -> Vec<(String, Links)> {
+    let default = fs::canonicalize("/usr/bin/python3").ok();
+    let Ok(dir) = fs::read_dir("/usr/bin") else {
+        return Vec::new();
+    };
+    dir.flatten()
+        .filter(|e| {
+            e.file_name().to_str().is_some_and(|n| {
+                n.strip_prefix("python3.")
+                    .is_some_and(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit()))
+            })
+        })
+        .filter_map(|e| {
+            let program = e.path();
+            let version = ask(&program, "--version")?;
+            let mut links: Links = vec![("python", program.clone()), ("python3", program.clone())];
+            let pip = PathBuf::from("/usr/bin/pip3");
+            if pip.is_file() && fs::canonicalize(&program).ok() == default {
+                links.push(("pip", pip.clone()));
+                links.push(("pip3", pip));
+            }
+            Some((version, links))
+        })
+        .collect()
+}
+
+fn redis() -> Vec<(String, Links)> {
+    let server = PathBuf::from("/usr/bin/redis-server");
+    let Some(version) = ask(&server, "--version") else {
+        return Vec::new();
+    };
+    let cli = PathBuf::from("/usr/bin/redis-cli");
+    vec![(version, vec![("redis-server", server), ("redis-cli", cli)])]
+}
+
+// ---------- PHP extensions ----------
+
+/// What a PHP site commonly needs. The Windows zip has these switched on; here each is its own package.
+const COMMON_EXTENSIONS: &[&str] = &["curl", "dom", "mbstring", "zip"];
+
+pub struct Missing {
+    pub extensions: Vec<String>,
+    /// The command that installs them.
+    pub fix: String,
+}
+
+impl Missing {
+    pub fn message(&self) -> String {
+        format!(
+            "PHP has no {}. Fix: {}",
+            self.extensions.join(", "),
+            self.fix
+        )
+    }
+}
+
+/// The names in the output of `php -m`, lowercase.
+fn parse_modules(text: &str) -> BTreeSet<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('['))
+        .map(|l| match l {
+            "Zend OPcache" => "opcache".to_string(),
+            _ => l.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+/// What the PHP in `php_dir` loads, with the distribution's own settings. None when it does not answer.
+pub fn php_modules(php_dir: &Path) -> Option<BTreeSet<String>> {
+    let out = Command::new(php_dir.join("php-cgi"))
+        .arg("-m")
+        .env_remove("PHPRC")
+        .output()
+        .ok()?;
+    let modules = parse_modules(&String::from_utf8_lossy(&out.stdout));
+    // Every PHP has `standard`; without it this was not a module list.
+    modules.contains("standard").then_some(modules)
+}
+
+/// The package that brings a module, without the `php8.3-` in front.
+fn module_package(module: &str) -> &str {
+    match module {
+        "dom" | "simplexml" | "xml" | "xmlreader" | "xmlwriter" => "xml",
+        "mysqli" | "mysqlnd" | "pdo_mysql" => "mysql",
+        "pdo_pgsql" | "pgsql" => "pgsql",
+        "pdo_sqlite" | "sqlite3" => "sqlite3",
+        other => other,
+    }
+}
+
+fn missing_from(loaded: &BTreeSet<String>, version: &str, wanted: &[&str]) -> Option<Missing> {
+    let extensions: Vec<String> = wanted
+        .iter()
+        .filter(|e| !loaded.contains(**e))
+        .map(|e| e.to_string())
+        .collect();
+    if extensions.is_empty() {
+        return None;
+    }
+    let series = version.split('.').take(2).collect::<Vec<_>>().join(".");
+    let packages: BTreeSet<String> = extensions
+        .iter()
+        .map(|e| format!("php{series}-{}", module_package(e)))
+        .collect();
+    let fix = format!(
+        "sudo apt install {}",
+        packages.into_iter().collect::<Vec<_>>().join(" ")
+    );
+    Some(Missing { extensions, fix })
+}
+
+/// Which of the common extensions, and of `more`, the PHP in `php_dir` does not load.
+pub fn missing_extensions(php_dir: &Path, version: &str, more: &[&str]) -> Option<Missing> {
+    let wanted: Vec<&str> = COMMON_EXTENSIONS.iter().chain(more).copied().collect();
+    missing_from(&php_modules(php_dir)?, version, &wanted)
+}
+
+/// What this project's PHP does not load and probably needs.
+pub fn project_missing(
+    project: &crate::config::Project,
+    dir: &Path,
+    php_dir: &Path,
+    version: &str,
+) -> Option<Missing> {
+    let engine = project.db.as_ref().map(|d| d.engine.as_str());
+    let more: &[&str] = match engine {
+        Some("mariadb" | "mysql") => &["pdo_mysql", "mysqli"],
+        Some("postgres") => &["pdo_pgsql"],
+        Some("sqlite") => &["pdo_sqlite"],
+        // A new Laravel app keeps its data in SQLite.
+        None if dir.join("artisan").is_file() => &["pdo_sqlite"],
+        _ => &[],
+    };
+    missing_extensions(php_dir, version, more)
+}
+
 fn packaged(tool: &str) -> Result<Vec<(String, Links)>> {
     Ok(match tool {
         "php" => php(),
         "nginx" => nginx(),
         "mariadb" => mariadb(),
         "postgres" => postgres(),
-        _ => bail!(
-            "litenv cannot install {tool} on Linux yet; PHP, nginx, MariaDB and PostgreSQL work so far"
-        ),
+        "redis" => redis(),
+        "git" => git(),
+        "python" => python(),
+        _ => bail!("litenv cannot install {tool} on Linux yet"),
     })
 }
 
@@ -166,6 +329,8 @@ fn package_hint(tool: &str, req: Option<&str>) -> String {
         }
         "mariadb" => "sudo apt install mariadb-server".into(),
         "postgres" => "sudo apt install postgresql".into(),
+        "redis" => "sudo apt install redis-server".into(),
+        "python" => "sudo apt install python3 python3-venv python3-pip".into(),
         _ => format!("sudo apt install {tool}"),
     }
 }
@@ -221,9 +386,23 @@ mod tests {
         );
         assert_eq!(version_in("PHP 8.4.1-dev (cli)").as_deref(), Some("8.4.1"));
         assert_eq!(version_in("bash: not found"), None);
+        let redis = "Redis server v=7.0.15 sha=00000000:0 malloc=jemalloc-5.3.0 bits=64";
+        assert_eq!(version_in(redis).as_deref(), Some("7.0.15"));
+        assert_eq!(version_in("git version 2.43.0").as_deref(), Some("2.43.0"));
+        assert_eq!(version_in("Python 3.12.3").as_deref(), Some("3.12.3"));
         let maria = "mariadbd  Ver 11.8.3-MariaDB-0+deb13u1 from Debian for debian-linux-gnu";
         assert_eq!(version_in(maria).as_deref(), Some("11.8.3"));
         let pg = "postgres (PostgreSQL) 17.6 (Debian 17.6-0+deb13u1)";
         assert_eq!(version_in(pg).as_deref(), Some("17.6"));
+    }
+
+    #[test]
+    fn missing_extensions_name_their_packages() {
+        let loaded = parse_modules("[PHP Modules]\ncurl\nPDO\nZend OPcache\n\n[Zend Modules]\n");
+        assert!(loaded.contains("pdo") && loaded.contains("opcache") && loaded.len() == 3);
+        let m = missing_from(&loaded, "8.3.6", &["curl", "dom", "pdo_mysql", "mysqli"]).unwrap();
+        assert_eq!(m.extensions, ["dom", "pdo_mysql", "mysqli"]);
+        assert_eq!(m.fix, "sudo apt install php8.3-mysql php8.3-xml");
+        assert!(missing_from(&loaded, "8.3.6", &["curl"]).is_none());
     }
 }

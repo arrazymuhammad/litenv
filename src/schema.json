@@ -307,6 +307,9 @@
     "items": {
      "type": "string"
     }
+   },
+   "restarted": {
+    "type": "boolean"
    }
   },
   "required": [
@@ -314,7 +317,8 @@
    "tool",
    "version",
    "file",
-   "installed"
+   "installed",
+   "restarted"
   ]
  },
  "up": {
@@ -568,7 +572,13 @@
    "reused_php_pool": {
     "type": "boolean"
    },
-   "installed": {
+   "warnings": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "installed": {
     "type": "array",
     "items": {
      "type": "string"
