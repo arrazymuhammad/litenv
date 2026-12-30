@@ -88,6 +88,15 @@ fn launch(program: &Path, args: &[String]) -> Result<(PathBuf, Vec<String>)> {
 }
 
 /// Ends the process and everything it started (a dev server leaves children behind otherwise).
+#[cfg(unix)]
+fn kill_tree(pid: u32) -> Command {
+    // Every service leads a process group of its own.
+    let mut c = Command::new("kill");
+    c.args(["-s", "TERM", "--", &format!("-{pid}")]);
+    c
+}
+
+#[cfg(windows)]
 fn kill_tree(pid: u32) -> Command {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let mut c = Command::new(PathBuf::from(root).join("System32").join("taskkill.exe"));

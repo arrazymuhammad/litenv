@@ -57,11 +57,11 @@ impl Server {
         match e {
             Engine::Mariadb | Engine::Mysql => {
                 let client = if e == Engine::Mysql {
-                    "mysql.exe"
+                    "mysql"
                 } else {
-                    "mariadb.exe"
+                    "mariadb"
                 };
-                let mut c = Command::new(self.0.bin.join(client));
+                let mut c = Command::new(self.0.bin.join(paths::exe(client)));
                 c.args(["--no-defaults", "--protocol=tcp", "-h", "127.0.0.1"])
                     .args([
                         "-P",
@@ -77,7 +77,7 @@ impl Server {
                 c
             }
             Engine::Postgres => {
-                let mut c = Command::new(self.0.bin.join("psql.exe"));
+                let mut c = Command::new(self.0.bin.join(paths::exe("psql")));
                 c.args(["-X", "-w", "-h", "127.0.0.1", "-p", &port, "-U", e.user()])
                     .args(["-d", database.unwrap_or("postgres")])
                     .args(["-A", "-t", "-v", "ON_ERROR_STOP=1"]);
@@ -194,11 +194,11 @@ impl Server {
         let mut cmd = match e {
             Engine::Mariadb | Engine::Mysql => {
                 let dump = if e == Engine::Mysql {
-                    "mysqldump.exe"
+                    "mysqldump"
                 } else {
-                    "mariadb-dump.exe"
+                    "mariadb-dump"
                 };
-                let mut c = Command::new(self.0.bin.join(dump));
+                let mut c = Command::new(self.0.bin.join(paths::exe(dump)));
                 c.args(["--no-defaults", "--protocol=tcp", "-h", "127.0.0.1"])
                     .args(["-P", &port, "-u", e.user()])
                     .args([
@@ -212,7 +212,7 @@ impl Server {
                 c
             }
             Engine::Postgres => {
-                let mut c = Command::new(self.0.bin.join("pg_dump.exe"));
+                let mut c = Command::new(self.0.bin.join(paths::exe("pg_dump")));
                 c.args(["-w", "-h", "127.0.0.1", "-p", &port, "-U", e.user()])
                     .args(["--clean", "--if-exists", "--no-owner", "-f"])
                     .arg(&part)

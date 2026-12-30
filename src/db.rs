@@ -6,7 +6,7 @@
 
 use crate::error::coded;
 use crate::proc::{self, Supervisor, Svc};
-use crate::{install, stack, webconf};
+use crate::{install, paths, stack, webconf};
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -67,9 +67,9 @@ impl Engine {
 
     fn server_exe(self) -> &'static str {
         match self {
-            Engine::Mariadb => "mariadbd.exe",
-            Engine::Mysql => "mysqld.exe",
-            Engine::Postgres => "postgres.exe",
+            Engine::Mariadb => "mariadbd",
+            Engine::Mysql => "mysqld",
+            Engine::Postgres => "postgres",
         }
     }
 
@@ -85,19 +85,26 @@ impl Engine {
     fn init_cmd(self, bin: &Path, dir: &Path) -> Command {
         match self {
             Engine::Mariadb => {
-                let mut c = Command::new(bin.join("mariadb-install-db.exe"));
+                let mut c = Command::new(bin.join(paths::exe("mariadb-install-db")));
+                // The package's script: told where the package is, and to give root no password over TCP.
+                #[cfg(unix)]
+                c.args([
+                    "--no-defaults",
+                    "--basedir=/usr",
+                    "--auth-root-authentication-method=normal",
+                ]);
                 c.arg(format!("--datadir={}", dir.display()));
                 c
             }
             Engine::Mysql => {
                 // "insecure": root without a password, like the other servers here.
-                let mut c = Command::new(bin.join("mysqld.exe"));
+                let mut c = Command::new(bin.join(paths::exe("mysqld")));
                 c.args(["--no-defaults", "--initialize-insecure"])
                     .arg(format!("--datadir={}", dir.display()));
                 c
             }
             Engine::Postgres => {
-                let mut c = Command::new(bin.join("initdb.exe"));
+                let mut c = Command::new(bin.join(paths::exe("initdb")));
                 c.args([
                     "-U",
                     self.user(),
@@ -122,19 +129,27 @@ impl Engine {
                 let conf = conf.join("my.ini");
                 fs::write(&conf, my_ini(self, data)?)?;
                 // --defaults-file must come first; it also keeps a stray C:\my.ini from being read.
-                vec![
-                    format!("--defaults-file={}", conf.display()),
-                    "--console".into(),
-                ]
+                let mut args = vec![format!("--defaults-file={}", conf.display())];
+                if cfg!(windows) {
+                    args.push("--console".into());
+                }
+                args
             }
-            Engine::Postgres => vec![
-                "-D".into(),
-                data.display().to_string(),
-                "-p".into(),
-                self.port().to_string(),
-                "-c".into(),
-                "listen_addresses=127.0.0.1".into(),
-            ],
+            Engine::Postgres => {
+                let mut args = vec![
+                    "-D".into(),
+                    data.display().to_string(),
+                    "-p".into(),
+                    self.port().to_string(),
+                    "-c".into(),
+                    "listen_addresses=127.0.0.1".into(),
+                ];
+                // Debian's default socket folder belongs to the system's own server; TCP is enough.
+                if cfg!(unix) {
+                    args.extend(["-c".into(), "unix_socket_directories=".into()]);
+                }
+                args
+            }
         })
     }
 
@@ -143,11 +158,11 @@ impl Engine {
         match self {
             Engine::Mariadb | Engine::Mysql => {
                 let admin = if self == Engine::Mysql {
-                    "mysqladmin.exe"
+                    "mysqladmin"
                 } else {
-                    "mariadb-admin.exe"
+                    "mariadb-admin"
                 };
-                let mut c = Command::new(bin.join(admin));
+                let mut c = Command::new(bin.join(paths::exe(admin)));
                 c.args(["--no-defaults", "--protocol=tcp", "-h", "127.0.0.1"])
                     .args([
                         "-u",
@@ -159,7 +174,7 @@ impl Engine {
                 c
             }
             Engine::Postgres => {
-                let mut c = Command::new(bin.join("pg_ctl.exe"));
+                let mut c = Command::new(bin.join(paths::exe("pg_ctl")));
                 c.args(["stop", "-m", "fast", "-D"]).arg(data);
                 c
             }
@@ -176,7 +191,7 @@ impl Engine {
             return true;
         }
         loop {
-            let ready = Command::new(bin.join("pg_isready.exe"))
+            let ready = Command::new(bin.join(paths::exe("pg_isready")))
                 .args(["-q", "-h", "127.0.0.1", "-p", &self.port().to_string()])
                 .status()
                 .is_ok_and(|s| s.success());
@@ -227,6 +242,9 @@ fn my_ini(engine: Engine, data: &Path) -> Result<String> {
     } else {
         ""
     };
+    // The default socket and pid file are in /run/mysqld, which a normal user cannot write to.
+    #[cfg(unix)]
+    let extra = format!("{extra}socket=\"{data}.sock\"\npid-file=\"{data}.pid\"\n");
     Ok(format!(
         "# Generated by litenv. Edits are overwritten the next time `litenv up` runs.\n\
 [mysqld]\ndatadir=\"{data}\"\nport={}\nbind-address=127.0.0.1\ncharacter-set-server=utf8mb4\n{extra}",
@@ -300,6 +318,10 @@ pub fn start(home: &Path, sup: &Supervisor, engine: Engine, req: Option<&str>) -
     }
 
     let port = engine.port();
+    #[cfg(unix)]
+    if let Some((what, fix)) = stack::linux_port_problem(port) {
+        coded!(PORT_IN_USE, "{what}. Fix: {fix}");
+    }
     if stack::port_busy(port) {
         let who = crate::doctor::port_holder(port)
             .map_or("another program".to_string(), |(pid, name)| {
@@ -317,7 +339,7 @@ pub fn start(home: &Path, sup: &Supervisor, engine: Engine, req: Option<&str>) -
     let args = engine.server_args(home, &data)?;
     let svc = sup.start(
         name,
-        &bin.join(engine.server_exe()),
+        &bin.join(paths::exe(engine.server_exe())),
         &args,
         &data,
         Some(port),
@@ -363,7 +385,7 @@ mod tests {
     #[test]
     fn servers_listen_on_localhost_only() {
         let my = my_ini(Engine::Mysql, Path::new("d")).unwrap();
-        assert!(my.contains("bind-address=127.0.0.1\n") && my.ends_with("mysqlx=0\n"));
+        assert!(my.contains("bind-address=127.0.0.1\n") && my.contains("mysqlx=0\n"));
         let dir = Path::new(r"C:\Users\A B\.litenv\data\mariadb\12.3");
         let s = my_ini(Engine::Mariadb, dir).unwrap();
         assert!(!s.contains("mysqlx"));

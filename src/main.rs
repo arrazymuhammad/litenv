@@ -23,6 +23,8 @@ mod services;
 mod share;
 mod stack;
 mod system;
+#[cfg(unix)]
+mod system_tools;
 mod tls;
 mod tray;
 mod tui;

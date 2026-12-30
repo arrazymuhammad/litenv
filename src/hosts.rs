@@ -4,6 +4,9 @@ use std::io::ErrorKind;
 
 const MARK: &str = "# litenv";
 
+/// What ends a line we add.
+const EOL: &str = if cfg!(windows) { "\r\n" } else { "\n" };
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Add,
@@ -73,10 +76,10 @@ fn plan(text: &str, action: Action, domain: &str) -> Option<String> {
             }
             let mut out = text.to_string();
             if !out.is_empty() && !out.ends_with('\n') {
-                out.push_str("\r\n");
+                out.push_str(EOL);
             }
             out.push_str(&wanted);
-            out.push_str("\r\n");
+            out.push_str(EOL);
             Some(out)
         }
         Action::Remove => {
@@ -178,9 +181,24 @@ fn elevate(action: Action, domains: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// Re-run this executable through `sudo` for the hosts-file step only.
 #[cfg(not(windows))]
-fn elevate(_action: Action, _domains: &[&str]) -> Result<()> {
-    bail!("editing the hosts file needs root; run `sudo litenv link`")
+fn elevate(action: Action, domains: &[&str]) -> Result<()> {
+    let exe = std::env::current_exe().context("cannot find the litenv program")?;
+    let status = crate::system_tools::sudo()
+        .arg(&exe)
+        .args(["hosts-apply", action.as_str()])
+        .args(domains)
+        .status();
+    if status.is_ok_and(|s| s.success()) {
+        return Ok(());
+    }
+    bail!(
+        "the hosts file needs root and `sudo` did not allow it. Fix: sudo {} hosts-apply {} {}",
+        exe.display(),
+        action.as_str(),
+        domains.join(" ")
+    )
 }
 
 fn run(action: Action, dry_run: bool) -> Result<()> {
@@ -223,7 +241,14 @@ fn apply(action: Action, domains: &[&str]) -> Result<()> {
     match apply_direct(action, domains) {
         Ok(_) => {}
         Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-            eprintln!("hosts file needs Administrator: asking Windows for permission (UAC)...");
+            eprintln!(
+                "{}",
+                if cfg!(windows) {
+                    "hosts file needs Administrator: asking Windows for permission (UAC)..."
+                } else {
+                    "hosts file needs root: running sudo..."
+                }
+            );
             elevate(action, domains)?;
             // The elevated window prints nothing we can see, so verify by reading the file again.
             let after = read_hosts()?;
@@ -322,11 +347,11 @@ mod marked_tests {
         let old = b"# caf\xe9\n10.0.0.1 nas\r\n127.0.0.1 b.test";
         let added = plan(&decode(old), Action::Add, "a.test").unwrap();
         let mut want = old.to_vec();
-        want.extend(b"\r\n127.0.0.1 a.test # litenv\r\n");
+        want.extend(format!("{EOL}127.0.0.1 a.test # litenv{EOL}").bytes());
         assert_eq!(encode(&added), want);
         assert!(plan(&added, Action::Add, "a.test").is_none());
         let removed = plan(&added, Action::Remove, "a.test").unwrap();
-        assert_eq!(encode(&removed), [old.as_slice(), b"\r\n"].concat());
+        assert_eq!(encode(&removed), [old.as_slice(), EOL.as_bytes()].concat());
         assert!(plan(&removed, Action::Remove, "a.test").is_none());
     }
 }

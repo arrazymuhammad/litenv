@@ -193,7 +193,11 @@ pub fn new_project(dir: &Path) -> Result<Project> {
         .file_name()
         .and_then(|n| domain_for(&n.to_string_lossy()))
         .unwrap_or_else(|| "app.test".into());
-    let php = crate::install::installed_newest("php", None)?
+    let installed = crate::install::installed_newest("php", None)?;
+    // On Linux the PHP comes from the distribution, so ask it before falling back to a fixed version.
+    #[cfg(unix)]
+    let installed = installed.or_else(|| crate::system_tools::newest("php"));
+    let php = installed
         .map(|v| v.split('.').take(2).collect::<Vec<_>>().join("."))
         .unwrap_or_else(|| DEFAULT_PHP.into());
     Ok(Project {

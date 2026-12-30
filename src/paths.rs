@@ -34,6 +34,11 @@ pub fn bin_dir() -> Result<PathBuf> {
     Ok(home()?.join("bin"))
 }
 
+/// The file name of a program: `nginx.exe` on Windows, `nginx` elsewhere.
+pub fn exe(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
+}
+
 pub fn hosts_file() -> PathBuf {
     if cfg!(windows) {
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());

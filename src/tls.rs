@@ -4,6 +4,8 @@
 //! and a stolen key cannot impersonate a real site. Trust lives in `CurrentUser\Root`: no admin needed,
 //! Windows shows its own dialog when the certificate is added or removed.
 
+#[cfg(unix)]
+use crate::system_tools::sudo;
 use crate::webconf;
 use anyhow::{Context, Result, bail};
 use rcgen::{
@@ -176,7 +178,16 @@ fn said(out: &Output) -> String {
     s.trim().to_string()
 }
 
+/// Only the current user may read the folder, also when `LITENV_HOME` is somewhere shared.
+#[cfg(unix)]
+fn restrict_to_user(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("protecting {}", dir.display()))
+}
+
 /// Only the current user and SYSTEM may read the folder, also when `LITENV_HOME` is somewhere shared.
+#[cfg(not(unix))]
 fn restrict_to_user(dir: &Path) -> Result<()> {
     let who = run(
         "whoami.exe",
@@ -212,6 +223,22 @@ fn restrict_to_user(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Where Debian and Ubuntu take extra roots from. Writing there needs root.
+#[cfg(unix)]
+const SYSTEM_ROOT: &str = "/usr/local/share/ca-certificates/litenv.crt";
+
+#[cfg(unix)]
+pub fn is_trusted(_name: &str) -> Result<bool> {
+    let Ok(system) = fs::read_to_string(SYSTEM_ROOT) else {
+        return Ok(false);
+    };
+    let home = crate::paths::home()?;
+    Ok(load_ca(&home)?.is_some_and(|ca| {
+        fs::read_to_string(ca.cert_path).is_ok_and(|own| own.trim() == system.trim())
+    }))
+}
+
+#[cfg(not(unix))]
 pub fn is_trusted(name: &str) -> Result<bool> {
     let out = run(
         "certutil.exe",
@@ -227,7 +254,121 @@ pub fn is_trusted(name: &str) -> Result<bool> {
 
 // ---------- commands ----------
 
+/// The certificate lists Chrome and Firefox keep for themselves, next to the system's.
+#[cfg(unix)]
+fn browser_stores() -> Vec<PathBuf> {
+    let Some(user) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    // Chrome and Chromium make theirs on first use; made here so the CA is there when they start.
+    let mut stores = vec![user.join(".pki/nssdb")];
+    for profiles in [".mozilla/firefox", "snap/firefox/common/.mozilla/firefox"] {
+        let found = fs::read_dir(user.join(profiles))
+            .into_iter()
+            .flatten()
+            .flatten();
+        stores.extend(
+            found
+                .map(|e| e.path())
+                .filter(|p| p.join("cert9.db").is_file()),
+        );
+    }
+    stores
+}
+
+/// `certutil` (package `libnss3-tools`) on one browser store. False if it failed or is not installed.
+#[cfg(unix)]
+fn nss(store: &Path, args: &[&std::ffi::OsStr]) -> bool {
+    let mut db = std::ffi::OsString::from("sql:");
+    db.push(store);
+    Command::new("certutil")
+        .arg("-d")
+        .arg(db)
+        .args(args)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Adds the CA to the browsers' own lists, which needs no root. Returns how many took it, or None without
+/// `certutil`.
+#[cfg(unix)]
+fn trust_browsers(ca: &Ca) -> Option<usize> {
+    Command::new("certutil").arg("-H").output().ok()?;
+    let mut done = 0;
+    for store in browser_stores() {
+        if !store.join("cert9.db").is_file() {
+            let made = fs::create_dir_all(&store).is_ok()
+                && nss(&store, &["-N".as_ref(), "--empty-password".as_ref()]);
+            if !made {
+                continue;
+            }
+        }
+        let added = nss(
+            &store,
+            &[
+                "-A".as_ref(),
+                "-n".as_ref(),
+                ca.name.as_ref(),
+                "-t".as_ref(),
+                "C,,".as_ref(),
+                "-i".as_ref(),
+                ca.cert_path.as_os_str(),
+            ],
+        );
+        done += usize::from(added);
+    }
+    Some(done)
+}
+
+/// `litenv trust` on Linux: the system's list through `sudo`, then the browsers' own.
+#[cfg(unix)]
+pub fn trust(json: bool) -> Result<()> {
+    let ca = ensure_ca(&crate::paths::home()?)?;
+    let already = is_trusted(&ca.name)?;
+    if !already {
+        let copied = sudo()
+            .args(["install", "-m", "644"])
+            .arg(&ca.cert_path)
+            .arg(SYSTEM_ROOT)
+            .status()
+            .is_ok_and(|s| s.success());
+        let updated = copied
+            && sudo()
+                .arg("update-ca-certificates")
+                .status()
+                .is_ok_and(|s| s.success());
+        if !updated || !is_trusted(&ca.name)? {
+            bail!(
+                "the CA was not added: it needs root. Fix: sudo install -m 644 '{}' {SYSTEM_ROOT} && sudo update-ca-certificates",
+                ca.cert_path.display()
+            );
+        }
+    }
+    // Every time: a browser installed later is picked up by running `trust` again.
+    let browsers = trust_browsers(&ca);
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({ "ok": true, "ca": ca.name, "file": ca.cert_path,
+                "already_trusted": already, "browser_stores": browsers.unwrap_or(0) })
+        );
+        return Ok(());
+    }
+    if already {
+        println!("'{}' is already trusted by the system", ca.name);
+    } else {
+        println!("trusted '{}'. Restart the browser if it was open.", ca.name);
+    }
+    if browsers.is_none() {
+        println!(
+            "Chrome and Firefox keep their own list. For them: sudo apt install libnss3-tools, then `litenv trust` again."
+        );
+    }
+    Ok(())
+}
+
 /// `litenv trust`: create the CA if needed and add it to the user's trusted roots.
+#[cfg(not(unix))]
 pub fn trust(json: bool) -> Result<()> {
     let home = crate::paths::home()?;
     let ca = ensure_ca(&home)?;
@@ -265,7 +406,37 @@ pub fn trust(json: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+pub fn remove_trust(home: &Path) -> Result<bool> {
+    let Some(name) = ca_name_on_disk(home)? else {
+        return Ok(false);
+    };
+    let mut removed = false;
+    for store in browser_stores() {
+        removed |= nss(&store, &["-D".as_ref(), "-n".as_ref(), name.as_ref()]);
+    }
+    if !is_trusted(&name)? {
+        return Ok(removed);
+    }
+    let deleted = sudo()
+        .args(["rm", "--", SYSTEM_ROOT])
+        .status()
+        .is_ok_and(|s| s.success());
+    let updated = deleted
+        && sudo()
+            .args(["update-ca-certificates", "--fresh"])
+            .status()
+            .is_ok_and(|s| s.success());
+    if !updated {
+        bail!(
+            "the CA is still trusted: removing it needs root. Fix: sudo rm {SYSTEM_ROOT} && sudo update-ca-certificates --fresh"
+        );
+    }
+    Ok(true)
+}
+
 /// Remove the CA from the trusted roots if it is there. Returns whether it was.
+#[cfg(not(unix))]
 pub fn remove_trust(home: &Path) -> Result<bool> {
     let Some(name) = ca_name_on_disk(home)? else {
         return Ok(false);
@@ -299,7 +470,7 @@ pub fn untrust(json: bool) -> Result<()> {
         Some(name) => is_trusted(name)?,
         None => false,
     };
-    if trusted && !json {
+    if cfg!(windows) && trusted && !json {
         println!("Windows will ask you to confirm removing the LitEnv CA.");
     }
     let removed = remove_trust(&home)?;

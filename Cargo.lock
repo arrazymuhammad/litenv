@@ -1311,6 +1311,7 @@ dependencies = [
  "clap",
  "dirs",
  "getrandom 0.4.4",
+ "libc",
  "pem",
  "ratatui",
  "rcgen",

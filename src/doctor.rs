@@ -284,6 +284,28 @@ fn check_port(port: u16, label: &str, used: bool) -> Check {
             fix: None,
         };
     }
+    // nginx listens on 443 too, and here there is no way to name a port's owner.
+    #[cfg(unix)]
+    if port == 443
+        && let Ok(home) = paths::home()
+        && let Ok(Some((server, svc))) = crate::web::running(&Supervisor::new(home))
+    {
+        return Check {
+            name,
+            ok: true,
+            detail: format!("in use by LitEnv's {} (PID {})", server.name(), svc.pid),
+            fix: None,
+        };
+    }
+    #[cfg(unix)]
+    if used && let Some((what, fix)) = crate::stack::linux_port_problem(port) {
+        return Check {
+            name,
+            ok: false,
+            detail: what,
+            fix: Some(fix),
+        };
+    }
     // Bind and drop at once: a socket still open here would make `port_holder` report ourselves.
     let bindable = TcpListener::bind(("127.0.0.1", port)).is_ok();
     let holder = port_holder(port);
@@ -376,13 +398,18 @@ fn check_hosts() -> Check {
             detail: format!("{} is writable", path.display()),
             fix: None,
         },
-        // Not writable is the normal state for a standard user: `litenv link` asks for UAC itself.
+        // Not writable is the normal state for a standard user: `litenv link` elevates by itself.
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Check {
             name,
             ok: true,
             detail: format!(
-                "{} needs elevation (normal); `litenv link` will show a UAC prompt",
-                path.display()
+                "{} needs elevation (normal); `litenv link` will {}",
+                path.display(),
+                if cfg!(windows) {
+                    "show a UAC prompt"
+                } else {
+                    "use sudo"
+                }
             ),
             fix: None,
         },

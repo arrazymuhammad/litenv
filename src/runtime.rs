@@ -172,6 +172,21 @@ pub(crate) fn joined_path(front: &[PathBuf]) -> Result<OsString> {
 /// Find `name` the way a shell would: `CreateProcess` alone does not find `npm.cmd` for `npm`. A name
 /// with a folder in it (`vendor/bin/pint`) is looked up from `base`, not on PATH.
 pub(crate) fn find_program(name: &str, path: &OsString, base: &Path) -> Option<PathBuf> {
+    // Elsewhere a program has no extension. Trying `.exe` there finds Windows programs on the PATH that
+    // WSL takes over from Windows.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let runs = |p: &PathBuf| {
+            fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        };
+        if Path::new(name).components().count() > 1 {
+            let full: PathBuf = base.join(name).components().collect();
+            return Some(full).filter(runs);
+        }
+        return std::env::split_paths(path).map(|d| d.join(name)).find(runs);
+    }
+    #[allow(unreachable_code)]
     let given = Path::new(name);
     // Composer and npm put a Unix script without extension next to the .bat or .cmd, so that comes last.
     // `python3.13` has an "extension" too, so the others are still tried after the exact name.
@@ -292,6 +307,33 @@ pub fn env(shell: &str, json_out: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn windows_programs_on_the_path_are_not_picked() {
+        let d = tempfile::tempdir().unwrap();
+        let (win, own) = (d.path().join("win"), d.path().join("own"));
+        for (dir, name, mode) in [
+            (&win, "php.exe", 0o755),
+            (&win, "php", 0o644),
+            (&own, "php", 0o755),
+        ] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join(name), "").unwrap();
+            fs::set_permissions(dir.join(name), fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let path = std::env::join_paths([&win, &own]).unwrap();
+        assert_eq!(find_program("php", &path, d.path()), Some(own.join("php")));
+        assert_eq!(
+            find_program("./own/php", &path, d.path()),
+            Some(own.join("php"))
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,6 +379,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn programs_are_found_with_windows_extensions() {
         let d = tempfile::tempdir().unwrap();
@@ -349,6 +392,7 @@ mod tests {
         assert_eq!(find("python3.13"), Some(d.path().join("python3.13.exe")));
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_program_in_the_project_is_found_from_the_project_folder() {
         let d = tempfile::tempdir().unwrap();

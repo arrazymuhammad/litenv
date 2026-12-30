@@ -54,7 +54,7 @@ impl Server {
     /// The program inside an installed version.
     pub fn exe(self, dir: &Path) -> PathBuf {
         match self {
-            Server::Nginx => dir.join("nginx.exe"),
+            Server::Nginx => dir.join(crate::paths::exe("nginx")),
             Server::Apache => dir.join("Apache24").join("bin").join("httpd.exe"),
         }
     }
@@ -72,8 +72,8 @@ impl Server {
 
     pub fn start(self, home: &Path, sup: &Supervisor, exe: &Path, port: u16) -> Result<Svc> {
         let args = match self {
-            Server::Nginx => webconf::NGINX_ARGS.map(String::from),
-            Server::Apache => APACHE_ARGS.map(String::from),
+            Server::Nginx => webconf::NGINX_ARGS.map(String::from).to_vec(),
+            Server::Apache => APACHE_ARGS.map(String::from).to_vec(),
         };
         sup.start(self.name(), exe, &args, &self.prefix(home), Some(port))
     }

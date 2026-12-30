@@ -1144,6 +1144,10 @@
  "trust": {
   "type": "object",
   "properties": {
+   "browser_stores": {
+    "type": "integer",
+    "description": "Linux only: how many browser certificate lists (Chrome, Firefox) took the CA"
+   },
    "ok": {
     "const": true
    },

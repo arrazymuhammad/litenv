@@ -69,6 +69,26 @@ pub fn run(tool: &str, version: Option<&str>, dry_run: bool, link: bool, json: b
         .flatten()
         .and_then(|p| p.php.map(|x| x.version));
     let req = version.or(from_project.as_deref());
+    #[cfg(unix)]
+    {
+        if dry_run {
+            bail!("--dry-run shows a download; on Linux {tool} comes from your distribution");
+        }
+        let (found, dir, already) = crate::system_tools::adopt(tool, req)?;
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({ "ok": true, "tool": tool, "version": found, "path": dir,
+                    "already_installed": already, "dry_run": false, "source": "system package",
+                    "sha256": "", "downloaded_bytes": 0 })
+            );
+        } else {
+            println!("using {tool} {found} from your distribution");
+        }
+        let _ = link;
+        return Ok(());
+    }
+    #[allow(unreachable_code)]
     let r = registry::resolve(&client, tool, req)?;
     let dest = install_dir(r.tool, &r.version)?;
     let archive =
@@ -141,6 +161,12 @@ pub fn ensure(tool: &str, req: Option<&str>) -> Result<(String, bool)> {
     if let Some(v) = installed_newest(tool, req)? {
         return Ok((v, false));
     }
+    #[cfg(unix)]
+    {
+        let (version, _, already) = crate::system_tools::adopt(tool, req)?;
+        return Ok((version, !already));
+    }
+    #[allow(unreachable_code)]
     let client = registry::client()?;
     let r = registry::resolve(&client, tool, req)?;
     let dest = install_dir(r.tool, &r.version)?;

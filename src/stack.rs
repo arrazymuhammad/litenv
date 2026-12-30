@@ -40,6 +40,43 @@ fn project_workers(sup: &Supervisor, domain: &str) -> Result<Vec<(Svc, bool)>> {
         .collect())
 }
 
+/// Why LitEnv cannot listen on `port` here: what is wrong and what fixes it, or None when it can.
+/// Ports below 1024 are reserved on Linux until the system is told otherwise, and Debian and Ubuntu start
+/// their web server packages as soon as they are installed.
+#[cfg(unix)]
+pub(crate) fn linux_port_problem(port: u16) -> Option<(String, String)> {
+    const ALLOW: &str = "echo net.ipv4.ip_unprivileged_port_start=80 | sudo tee /etc/sysctl.d/50-litenv.conf && sudo sysctl --system";
+    let taken = proc::wait_port(port, Duration::from_millis(250));
+    let denied = TcpListener::bind(("127.0.0.1", port))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    // The services the packages start, which are what usually holds the port.
+    let packaged = match port {
+        80 | 443 => Some("nginx apache2"),
+        3306 => Some("mariadb mysql"),
+        5432 => Some("postgresql"),
+        _ => None,
+    };
+    let free_it = packaged.map(|names| {
+        format!("sudo systemctl disable --now {names} (those that are installed; `sudo ss -ltnp` names the owner)")
+    });
+    match (taken, denied) {
+        (true, denied) => {
+            let mut fix = free_it.unwrap_or_else(|| {
+                format!("stop the program on port {port} (`sudo ss -ltnp` names it)")
+            });
+            if denied {
+                fix = format!("{fix}, then: {ALLOW}");
+            }
+            Some((format!("another program listens on port {port}"), fix))
+        }
+        (false, true) => Some((
+            format!("Linux does not let a normal user listen on port {port}"),
+            ALLOW.to_string(),
+        )),
+        (false, false) => None,
+    }
+}
+
 /// Something is listening on, or has bound, 127.0.0.1:`port`.
 pub(crate) fn port_busy(port: u16) -> bool {
     proc::wait_port(port, Duration::from_millis(250))
@@ -350,6 +387,12 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
     }
     // Port 80 is only needed when we have to start the server; checked first so the message is ours.
     clear_orphan_server(&home, &sup)?;
+    #[cfg(unix)]
+    if sup.running(server.name())?.is_none()
+        && let Some((what, fix)) = linux_port_problem(HTTP_PORT)
+    {
+        coded!(PORT_IN_USE, "{what}. Fix: {fix}");
+    }
     if sup.running(server.name())?.is_none() && port_busy(HTTP_PORT) {
         let who = crate::doctor::port_holder(HTTP_PORT)
             .map_or("another program".to_string(), |(pid, name)| {
@@ -375,7 +418,7 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
         )?),
     };
     let (server_ver, server_dir) = tool(server.name(), None)?;
-    let php_cgi = php.as_ref().map(|(_, dir)| dir.join("php-cgi.exe"));
+    let php_cgi = php.as_ref().map(|(_, dir)| dir.join(paths::exe("php-cgi")));
     let server_exe = server.exe(&server_dir);
     for exe in php_cgi.iter().chain([&server_exe]) {
         if !exe.is_file() {
@@ -387,7 +430,10 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
         if let Some(why) = webconf::php_problem(php_dir, &tls::system32("")) {
             bail!("{why}");
         }
-        if let Err(e) = webconf::ensure_ca_bundle(&home) {
+        // Elsewhere the distribution's PHP uses the system's certificates.
+        if cfg!(windows)
+            && let Err(e) = webconf::ensure_ca_bundle(&home)
+        {
             eprintln!("warning: no CA bundle ({e:#}); HTTPS calls made by PHP will fail");
         }
     }
@@ -619,9 +665,9 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
         match hosts::ensure(true, &domain) {
             Ok(true) => "linked".to_string(),
             Ok(false) => "already linked".to_string(),
-            Err(e) => format!(
-                "not linked ({e:#}); run `litenv link` as admin or use the IP with a Host header"
-            ),
+            Err(e) => {
+                format!("not linked ({e:#}); try `litenv link`, or use the IP with a Host header")
+            }
         }
     };
 
@@ -795,7 +841,12 @@ pub fn up(link: bool, json: bool) -> Result<()> {
 fn print_up(link: bool, json: bool, installed: Vec<String>) -> Result<()> {
     let (mut v, mut human) = up_impl(link)?;
     if !installed.is_empty() {
-        human.push_str(&format!("\n  downloaded: {}", installed.join(", ")));
+        let how = if cfg!(windows) {
+            "downloaded"
+        } else {
+            "from your distribution"
+        };
+        human.push_str(&format!("\n  {how}: {}", installed.join(", ")));
         v["installed"] = json!(installed);
     }
     println!("{}", if json { v.to_string() } else { human });

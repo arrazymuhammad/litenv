@@ -323,13 +323,17 @@ pub fn end_if_from(pid: u32, dir: &Path) -> bool {
         && wait_until(Duration::from_secs(5), || sys::image(pid).is_none())
 }
 
-#[cfg(not(windows))]
-pub fn end_if_from(_pid: u32, _dir: &Path) -> bool {
-    false
+#[cfg(unix)]
+pub fn end_if_from(pid: u32, dir: &Path) -> bool {
+    let from_dir = sys::image(pid).is_some_and(|exe| {
+        matches!((exe.canonicalize(), dir.canonicalize()), (Ok(exe), Ok(root)) if exe.starts_with(&root))
+    });
+    from_dir
+        && terminate(pid).is_ok()
+        && wait_until(Duration::from_secs(5), || sys::image(pid).is_none())
 }
 
 /// How far a recorded start may be from the creation time of the process.
-#[cfg(windows)]
 const START_SLACK: u64 = 5;
 
 #[cfg(windows)]
@@ -402,8 +406,20 @@ fn detach(cmd: &mut Command) {
     sys::stop_inheriting_std_handles();
 }
 
-#[cfg(not(windows))]
-fn detach(_cmd: &mut Command) {}
+#[cfg(unix)]
+fn detach(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: setsid is async-signal-safe, which is all that may run between fork and exec. A session of
+    // its own: closing the terminal does not reach it, and it can be ended with everything it started.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
 
 #[cfg(windows)]
 mod sys {
@@ -502,24 +518,100 @@ fn terminate(pid: u32) -> Result<()> {
     sys::terminate(pid).with_context(|| format!("terminating pid {pid}"))
 }
 
-#[cfg(not(windows))]
-pub fn runs(_pid: u32, _exe: &str) -> bool {
-    false
+#[cfg(unix)]
+pub fn runs(pid: u32, exe: &str) -> bool {
+    sys::image(pid).is_some_and(|path| {
+        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        real(&path) == real(Path::new(exe))
+    })
 }
 
-#[cfg(not(windows))]
-fn alive(_svc: &Svc) -> bool {
-    false
+/// The pid and the moment it was created. Not the program's path: a launcher script (`npm`) runs as its
+/// interpreter.
+#[cfg(unix)]
+fn alive(s: &Svc) -> bool {
+    created(s.pid).is_some_and(|t| t.abs_diff(s.started) <= START_SLACK)
 }
 
-#[cfg(not(windows))]
-fn created(_pid: u32) -> Option<u64> {
-    None
+#[cfg(unix)]
+pub use sys::created;
+
+/// Asks the service and everything it started to end; what has not after a few seconds is killed.
+#[cfg(unix)]
+fn terminate(pid: u32) -> Result<()> {
+    sys::signal_group(pid, libc::SIGTERM).with_context(|| format!("terminating pid {pid}"))?;
+    if !wait_until(Duration::from_secs(3), || created(pid).is_none()) {
+        sys::signal_group(pid, libc::SIGKILL).with_context(|| format!("killing pid {pid}"))?;
+    }
+    Ok(())
 }
 
-#[cfg(not(windows))]
-fn terminate(_pid: u32) -> Result<()> {
-    bail!("process supervision is only implemented on Windows so far")
+#[cfg(unix)]
+mod sys {
+    use std::fs;
+    use std::path::PathBuf;
+
+    /// What `/proc/<pid>/stat` says after the program's name: the state, then numbers. `None` once the
+    /// process has ended, also while nobody has collected its exit status.
+    fn stat(pid: u32) -> Option<Vec<String>> {
+        // Collects our own child if it has ended; does nothing for any other process.
+        if let Ok(own) = libc::pid_t::try_from(pid) {
+            // SAFETY: waiting for one given pid without blocking; a null status pointer is allowed.
+            unsafe { libc::waitpid(own, std::ptr::null_mut(), libc::WNOHANG) };
+        }
+        let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // The name is in brackets and may itself hold spaces and brackets.
+        let rest = &text[text.rfind(')')? + 1..];
+        let fields: Vec<String> = rest.split_whitespace().map(String::from).collect();
+        (!matches!(fields.first()?.as_str(), "Z" | "X")).then_some(fields)
+    }
+
+    /// Executable path of `pid`, if it is still running.
+    pub fn image(pid: u32) -> Option<PathBuf> {
+        stat(pid)?;
+        let path = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+        // The file was replaced (an update) while the program runs.
+        let text = path.to_string_lossy();
+        Some(match text.strip_suffix(" (deleted)") {
+            Some(before) => PathBuf::from(before),
+            None => path,
+        })
+    }
+
+    /// When `pid` was created, in Unix seconds.
+    pub fn created(pid: u32) -> Option<u64> {
+        // The 22nd field of the file, counted in clock ticks since the system started.
+        let ticks: u64 = stat(pid)?.get(19)?.parse().ok()?;
+        let boot: u64 = fs::read_to_string("/proc/stat")
+            .ok()?
+            .lines()
+            .find_map(|l| l.strip_prefix("btime "))?
+            .trim()
+            .parse()
+            .ok()?;
+        // SAFETY: asking for a constant of the system.
+        let per_second = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+        Some(boot + ticks / per_second.max(1))
+    }
+
+    /// Signals the process group `pid` leads, or just `pid` if it leads none.
+    pub fn signal_group(pid: u32, signal: i32) -> std::io::Result<()> {
+        // 0 and 1 would reach far more than one service.
+        let pid = libc::pid_t::try_from(pid)
+            .ok()
+            .filter(|p| *p > 1)
+            .ok_or_else(|| std::io::Error::other("not a service's pid"))?;
+        // SAFETY: plain system calls with a checked pid.
+        if unsafe { libc::kill(-pid, signal) } == 0 || unsafe { libc::kill(pid, signal) } == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        // It ended on its own meanwhile.
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(());
+        }
+        Err(error)
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -788,5 +880,62 @@ mod tests {
             "service did not survive its parent exiting"
         );
         assert!(sv.stop("t-survive", None, Duration::ZERO).unwrap());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::*;
+
+    fn start(sv: &Supervisor, name: &str, dir: &Path, script: &str) -> Svc {
+        let args = ["-c".to_string(), script.to_string()];
+        sv.start(name, Path::new("/bin/sh"), &args, dir, None)
+            .unwrap()
+    }
+
+    #[test]
+    fn start_check_stop_roundtrip() {
+        let d = tempfile::tempdir().unwrap();
+        let sv = Supervisor::new(d.path());
+        let svc = start(&sv, "a", d.path(), "sleep 60");
+        assert_eq!(sv.running("a").unwrap().unwrap().pid, svc.pid);
+        assert!(sv.stop("a", None, Duration::ZERO).unwrap());
+        assert!(!alive(&svc));
+        assert!(!sv.stop("a", None, Duration::ZERO).unwrap());
+    }
+
+    #[test]
+    fn a_program_that_ended_is_not_running() {
+        let d = tempfile::tempdir().unwrap();
+        let sv = Supervisor::new(d.path());
+        let svc = start(&sv, "a", d.path(), "echo hello");
+        assert!(wait_until(Duration::from_secs(10), || !alive(&svc)));
+        assert_eq!(fs::read_to_string(sv.log_path("a")).unwrap(), "hello\n");
+    }
+
+    #[test]
+    fn stopping_ends_what_the_service_started_too() {
+        let d = tempfile::tempdir().unwrap();
+        let sv = Supervisor::new(d.path());
+        start(&sv, "a", d.path(), "sleep 60 & echo $! > child; wait");
+        let file = d.path().join("child");
+        assert!(wait_until(Duration::from_secs(10), || {
+            fs::read_to_string(&file).is_ok_and(|t| t.ends_with('\n'))
+        }));
+        let child: u32 = fs::read_to_string(&file).unwrap().trim().parse().unwrap();
+        assert!(created(child).is_some());
+        sv.stop("a", None, Duration::ZERO).unwrap();
+        assert!(wait_until(Duration::from_secs(10), || created(child).is_none()));
+    }
+
+    #[test]
+    fn a_reused_pid_does_not_count() {
+        let d = tempfile::tempdir().unwrap();
+        let sv = Supervisor::new(d.path());
+        let svc = start(&sv, "a", d.path(), "sleep 60");
+        let mut old = svc.clone();
+        old.started -= 3600;
+        assert!(!alive(&old));
+        terminate(svc.pid).unwrap();
     }
 }

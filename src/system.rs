@@ -180,9 +180,12 @@ fn remove_login_entry(home: &Path) -> Result<()> {
 
 /// Removing `bin`, `data`, `logs`... under a mistyped `LITENV_HOME` would be a disaster.
 fn check_purge_home(home: &Path, user: &Path) -> Result<()> {
-    // Windows paths ignore case and may go through a junction; `Path` compares neither.
+    // A folder may be reached through a link, and Windows ignores case; `Path` compares neither.
     let real = |p: &Path| {
         let p = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        if !cfg!(windows) {
+            return p;
+        }
         PathBuf::from(
             p.to_string_lossy()
                 .trim_start_matches(r"\\?\")
@@ -283,6 +286,19 @@ pub fn purge(yes: bool, data: bool, json_out: bool) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn purge_refuses_a_home_folder_or_the_root() {
+        let user = Path::new("/home/k");
+        for bad in ["/", "/home", "/home/k"] {
+            assert!(check_purge_home(Path::new(bad), user).is_err(), "{bad}");
+        }
+        assert!(check_purge_home(Path::new("/home/k/.litenv"), user).is_ok());
+        // Another folder: names that differ in case are different here.
+        assert!(check_purge_home(Path::new("/home/K"), user).is_ok());
+    }
+
+    #[cfg(windows)]
     #[test]
     fn purge_refuses_a_profile_or_drive() {
         let user = Path::new(r"C:\Users\K");
