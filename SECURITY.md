@@ -13,7 +13,7 @@ repository, not in a public issue.
   store only when you run `litenv trust`. Its key is readable by your account only.
 - **Network:** every server it starts listens on 127.0.0.1. The exception you ask for is `litenv share`,
   which gives one site a public address until you stop it.
-- **`litenv ui`:** can start programs, so it listens on 127.0.0.1 only, on a random port, and refuses every
+- **`litenv ui`:** can start programs, so it listens on 127.0.0.1 only, on port 7390 (another one if that is taken), and refuses every
   call without the random key in the address it prints, and every request that comes from another site. The
   key changes each time the server starts. It runs in the background until `litenv ui --stop` or a restart
   of the PC, and its address and key are in `conf\ui.json` in LitEnv's folder in your user profile. The page

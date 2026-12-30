@@ -214,6 +214,11 @@ pub fn run(check: bool, json_out: bool) -> Result<()> {
             let _ = fs::remove_file(&new);
         }
         done?;
+        // The new program carries its own skill; copies an agent already reads must not stay behind.
+        let _ = Command::new(&exe)
+            .args(["skill", "install", "--refresh"])
+            .stdout(std::process::Stdio::null())
+            .status();
     }
 
     if json_out {

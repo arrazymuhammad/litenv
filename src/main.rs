@@ -22,6 +22,7 @@ mod schema;
 mod selfupdate;
 mod services;
 mod share;
+mod skill;
 mod stack;
 mod system;
 #[cfg(unix)]
@@ -242,6 +243,13 @@ enum Command {
         #[arg(long, requires = "install")]
         json: bool,
     },
+    /// The LitEnv skill for AI agents: install it, remove it or print it
+    Skill {
+        #[command(subcommand)]
+        action: skill::Action,
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// Run a command with this project's runtimes on PATH, e.g. `litenv run php -v`
     Run {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
@@ -371,6 +379,7 @@ fn main() {
             | Command::Ui { json: true, .. }
             | Command::Projects { json: true, .. }
             | Command::Mcp { json: true, .. }
+            | Command::Skill { json: true, .. }
             | Command::Autostart { json: true, .. }
             | Command::Purge { json: true, .. }
             | Command::SelfUpdate { json: true, .. }
@@ -491,6 +500,7 @@ fn run(cli: Cli) -> Result<()> {
             Some(client) => mcp::install(&client, dry_run, json),
             None => mcp::serve(),
         },
+        Command::Skill { action, json } => skill::run(action, json),
         Command::Run { command } => runtime::run(&command),
         Command::Env { shell, json } => runtime::env(&shell, json),
         Command::Db {

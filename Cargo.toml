@@ -3,7 +3,7 @@ name = "litenv"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Lightweight local PHP development environment for Windows, driven from a terminal, a browser page or an AI agent"
+description = "Lightweight local development environment for Windows and Linux, driven from a terminal, a browser page or an AI agent"
 repository = "https://github.com/arrazymuhammad/litenv"
 
 [dependencies]

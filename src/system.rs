@@ -293,12 +293,13 @@ pub fn purge(yes: bool, data: bool, json_out: bool) -> Result<()> {
         .transpose()?
         .unwrap_or(false);
     let login = registered(&home)?;
+    let skills = crate::skill::installed()?;
     if !yes {
         if json_out {
             println!(
                 "{}",
                 json!({ "ok": true, "applied": false, "folders": folders, "hosts": domains,
-                        "ca_trusted": ca_trusted, "login_entry": login })
+                        "ca_trusted": ca_trusted, "login_entry": login, "skills": skills })
             );
         } else {
             println!("purge would stop every service, then remove:");
@@ -313,6 +314,9 @@ pub fn purge(yes: bool, data: bool, json_out: bool) -> Result<()> {
             }
             if login {
                 println!("  the start-at-login entry");
+            }
+            for s in &skills {
+                println!("  the skill for AI agents {}", s.display());
             }
             if !data {
                 println!("databases and backups are kept (add --data to delete them too)");
@@ -331,6 +335,7 @@ pub fn purge(yes: bool, data: bool, json_out: bool) -> Result<()> {
     if ca_trusted {
         tls::remove_trust(&home)?;
     }
+    crate::skill::remove_all()?;
     for f in &folders {
         fs::remove_dir_all(f).with_context(|| format!("removing {}", f.display()))?;
     }
@@ -338,7 +343,7 @@ pub fn purge(yes: bool, data: bool, json_out: bool) -> Result<()> {
         println!(
             "{}",
             json!({ "ok": true, "applied": true, "folders": folders, "hosts": domains,
-                    "ca_trusted": ca_trusted, "login_entry": login })
+                    "ca_trusted": ca_trusted, "login_entry": login, "skills": skills })
         );
     } else {
         println!("removed. litenv itself and your projects are untouched");

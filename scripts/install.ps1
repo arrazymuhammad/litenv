@@ -1,9 +1,11 @@
 # Copies litenv.exe into your user folder and adds it to your user PATH. No administrator needed.
 #   powershell -ExecutionPolicy Bypass -File install.ps1
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
+# -NoSkill: do not write the LitEnv skill into the folders of your AI agents.
 param(
     [string]$Destination = (Join-Path $env:LOCALAPPDATA 'Programs\LitEnv'),
     [switch]$NoPath,
+    [switch]$NoSkill,
     [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
@@ -31,7 +33,10 @@ function Set-LitEnvPath([bool]$Add) {
 }
 
 if ($Uninstall) {
-    if (Test-Path $exe) { Remove-Item $exe -Force; "Removed $exe" }
+    if (Test-Path $exe) {
+        & $exe skill remove
+        Remove-Item $exe -Force; "Removed $exe"
+    }
     if (-not $NoPath) { Set-LitEnvPath $false }
     'Your LitEnv home (%USERPROFILE%\.litenv) was not touched; run "litenv purge" before uninstalling to remove it.'
     return
@@ -49,4 +54,5 @@ if (Test-Path $exe) { Move-Item $exe $old -Force }
 Copy-Item $source $exe -Force
 Remove-Item $old -Force -ErrorAction SilentlyContinue
 "Installed $exe"
+if (-not $NoSkill) { & $exe skill install }
 if (-not $NoPath) { Set-LitEnvPath $true }

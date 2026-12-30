@@ -225,3 +225,13 @@ Siapa pun yang punya link dari `share` bisa membuka situs lu. Matikan `APP_DEBUG
 | Ekstensi PHP kurang | Tambahkan di `litenv.toml`: `[php]` lalu `extensions = ["ldap"]`, lalu `litenv restart` |
 
 Bantuan untuk satu perintah: `litenv <perintah> --help`, misalnya `litenv db --help`.
+
+## Dipakai bareng AI agent
+
+Installer otomatis pasang *skill* `litenv` kalau di PC ada Claude Code, Codex atau Cursor, jadi agent-nya
+langsung ngerti cara pakai LitEnv. Kalau mau pasang atau hapus sendiri:
+
+```bash
+litenv skill install
+litenv skill remove
+```

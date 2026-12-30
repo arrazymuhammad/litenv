@@ -1264,6 +1264,64 @@
    "dry_run"
   ]
  },
+ "skill install": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "installed": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
+   "skipped": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   }
+  },
+  "required": [
+   "ok",
+   "installed",
+   "skipped"
+  ]
+ },
+ "skill remove": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "removed": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   }
+  },
+  "required": [
+   "ok",
+   "removed"
+  ]
+ },
+ "skill show": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "skill": {
+    "type": "string"
+   }
+  },
+  "required": [
+   "ok",
+   "skill"
+  ]
+ },
  "db create": {
   "type": "object",
   "properties": {
@@ -1569,6 +1627,12 @@
    },
    "login_entry": {
     "type": "boolean"
+   },
+   "skills": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
    }
   },
   "required": [
@@ -1577,7 +1641,8 @@
    "folders",
    "hosts",
    "ca_trusted",
-   "login_entry"
+   "login_entry",
+   "skills"
   ]
  },
  "ui": {
