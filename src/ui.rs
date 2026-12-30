@@ -7,13 +7,13 @@
 //! fragment, which a browser never sends anywhere.
 
 use crate::proc::Supervisor;
-use crate::{mcp, paths, projects};
+use crate::{config, mcp, paths, projects};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Read;
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -79,6 +79,9 @@ struct Ask<'a> {
     token: Option<&'a str>,
 }
 
+/// Where the dashboard is unless it is taken. Unassigned at IANA.
+const DEFAULT_PORT: u16 = 7390;
+
 /// Takes the same time wherever the first difference is.
 fn same_secret(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
@@ -89,6 +92,7 @@ impl Ui {
         [
             format!("127.0.0.1:{}", self.port),
             format!("localhost:{}", self.port),
+            format!("{}:{}", config::OWN_DOMAIN, self.port),
         ]
         .iter()
         .any(|h| h.eq_ignore_ascii_case(host))
@@ -270,11 +274,20 @@ pub(crate) fn open_browser(_url: &str) -> bool {
 struct Record {
     port: u16,
     token: String,
+    /// Both loopback addresses are ours, so the name is safe to use.
+    #[serde(default)]
+    named: bool,
 }
 
 impl Record {
     fn url(&self) -> String {
-        format!("http://127.0.0.1:{}/#{}", self.port, self.token)
+        // A browser may take the name to ::1. If another program has that one, it would get the key.
+        let host = if self.named {
+            config::OWN_DOMAIN
+        } else {
+            "127.0.0.1"
+        };
+        format!("http://{host}:{}/#{}", self.port, self.token)
     }
 
     fn call(&self, path: &str) -> Option<Value> {
@@ -371,14 +384,35 @@ fn start(home: &Path, port: u16) -> Result<Record> {
     bail!("the dashboard did not start")
 }
 
-/// Serves the page until it is told to stop. `port` 0 takes any free one.
+/// The listener on 127.0.0.1 and, on the same port, on ::1 when that is free too. `port` 0 means the usual
+/// one, or any free one when that is taken.
+fn listen(port: u16) -> Result<(TcpListener, Option<TcpListener>)> {
+    let wanted = if port == 0 { DEFAULT_PORT } else { port };
+    let both = |p: u16| {
+        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, p))?;
+        let p = v4.local_addr()?.port();
+        Ok::<_, std::io::Error>((v4, TcpListener::bind((Ipv6Addr::LOCALHOST, p)).ok()))
+    };
+    match both(wanted) {
+        Ok((v4, Some(v6))) => Ok((v4, Some(v6))),
+        // Someone else has part of the usual port: better another one with the name than this without.
+        _ if port == 0 => both(0).context("no free port"),
+        Ok(only_v4) => Ok(only_v4),
+        Err(e) => {
+            Err(e).with_context(|| format!("port {port} is not free; leave --port out to use any"))
+        }
+    }
+}
+
+/// Serves the page until it is told to stop. `port` 0: see `listen`.
 fn serve_forever(home: &Path, port: u16) -> Result<()> {
     // Services started from the page must not keep our output open after we exit.
     crate::proc::keep_std_handles_private();
-    let listener = TcpListener::bind(("127.0.0.1", port))
-        .with_context(|| format!("port {port} is not free; leave --port out to use any"))?;
-    let port = listener.local_addr()?.port();
-    let server = Server::from_listener(listener, None).map_err(|e| anyhow!("{e}"))?;
+    let (v4, v6) = listen(port)?;
+    let port = v4.local_addr()?.port();
+    let server_on = |l| Server::from_listener(l, None).map_err(|e| anyhow!("{e}"));
+    let server = server_on(v4)?;
+    let server6 = v6.map(server_on).transpose()?;
     let ui = Arc::new(Ui {
         port,
         token: new_token()?,
@@ -388,15 +422,24 @@ fn serve_forever(home: &Path, port: u16) -> Result<()> {
     let record = Record {
         port,
         token: ui.token.clone(),
+        named: server6.is_some(),
     };
     fs::create_dir_all(home.join("conf"))?;
     fs::write(record_file(home), serde_json::to_string(&record)?)?;
-    // One thread per request: `up` can take a while, and the page keeps refreshing meanwhile.
-    for request in server.incoming_requests() {
+    if let Some(server6) = server6 {
         let ui = Arc::clone(&ui);
+        std::thread::spawn(move || accept(&server6, &ui));
+    }
+    accept(&server, &ui);
+    Ok(())
+}
+
+/// One thread per request: `up` can take a while, and the page keeps refreshing meanwhile.
+fn accept(server: &Server, ui: &Arc<Ui>) {
+    for request in server.incoming_requests() {
+        let ui = Arc::clone(ui);
         std::thread::spawn(move || ui.serve(request));
     }
-    Ok(())
 }
 
 pub fn run(port: u16, open: bool, end: bool, foreground: bool, json_out: bool) -> Result<()> {
@@ -454,6 +497,14 @@ mod tests {
         assert_eq!(status(None), 401);
         assert_eq!(status(Some("guess!")), 401);
         assert_eq!(status(Some("secret")), 200);
+    }
+
+    #[test]
+    fn the_dashboard_answers_to_its_own_name() {
+        assert!(ui().is_us("litenv.localhost:7000"));
+        assert!(!ui().is_us("other.localhost:7000"));
+        assert!(config::check_domain("LitEnv.localhost").is_err());
+        assert!(config::check_domain("litenv.test").is_ok());
     }
 
     fn ui() -> Ui {

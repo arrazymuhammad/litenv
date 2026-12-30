@@ -127,7 +127,14 @@ pub fn load(path: &Path) -> Result<Project> {
 
 /// A domain ends in .test or .localhost and has only letters, digits, '-' and '.'.
 /// The strict charset matters: the value is written into the hosts file, sometimes with admin rights.
+/// The name of LitEnv's own dashboard. Browsers resolve `*.localhost` to this PC by themselves, so it needs
+/// no hosts entry.
+pub const OWN_DOMAIN: &str = "litenv.localhost";
+
 pub fn check_domain(domain: &str) -> Result<()> {
+    if domain.eq_ignore_ascii_case(OWN_DOMAIN) {
+        bail!("domain '{domain}' belongs to LitEnv's own dashboard; pick another");
+    }
     if !domain.ends_with(".test") && !domain.ends_with(".localhost") {
         bail!(
             "domain '{domain}' must end with .test or .localhost (other TLDs can shadow real sites)"

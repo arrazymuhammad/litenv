@@ -202,7 +202,7 @@ enum Command {
         /// Serve from this process
         #[arg(long, hide = true)]
         foreground: bool,
-        /// Default: any free port
+        /// Default: 7390, or any free port when that is taken
         #[arg(long, default_value_t = 0)]
         port: u16,
         /// Only print the address
