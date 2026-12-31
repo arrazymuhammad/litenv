@@ -13,7 +13,8 @@
   <a href="#install">Install</a> ·
   <a href="#first-site">First site</a> ·
   <a href="docs/GUIDE.md">Guide</a> ·
-  <a href="docs/PANDUAN.md">Panduan (Bahasa Indonesia)</a>
+  <a href="docs/PANDUAN.md">Panduan (Bahasa Indonesia)</a> ·
+  <a href="README.id.md">README Bahasa Indonesia</a>
 </p>
 
 ![The LitEnv dashboard: projects with switches on the left, one project's litenv.toml on the right with the state of each line](docs/images/dashboard.png)
