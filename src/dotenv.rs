@@ -57,6 +57,15 @@ pub struct Named {
     pub file: &'static str,
 }
 
+/// The database name a new Laravel app comes with: unrelated apps have it without meaning to share.
+pub const PLACEHOLDER: &str = "laravel";
+
+/// Laravel's `APP_KEY`, made anew for every app and kept by a copy of one.
+pub fn app_key(dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(dir.join(".env")).ok()?;
+    value(&text, "APP_KEY").filter(|k| !k.is_empty())
+}
+
 const MYSQL_LIKE: &[Engine] = &[Engine::Mariadb, Engine::Mysql];
 
 fn local(host: &str) -> bool {

@@ -138,6 +138,21 @@ fn database_owner(home: &Path, engine: &str, database: &str, dir: &Path) -> Opti
     .filter(|other| !newer_tool(home, dir, other))
 }
 
+/// The listed project with the same `APP_KEY` as `dir` whose files name this database too.
+fn copied_from(home: &Path, engine: &str, database: &str, dir: &Path) -> Option<PathBuf> {
+    let key = dotenv::app_key(dir)?;
+    load(home).into_iter().find(|other| {
+        !paths::same(other, dir)
+            && dotenv::app_key(other).as_ref() == Some(&key)
+            && config::load(&other.join(config::FILE_NAME)).is_ok_and(|p| {
+                dotenv::named(other, &p.root).iter().any(|n| {
+                    n.database.eq_ignore_ascii_case(database)
+                        && n.engines.iter().any(|e| e.name() == engine)
+                })
+            })
+    })
+}
+
 /// The same for a database that `file` in `dir` names: the app would open it.
 pub fn check_named_database_free(
     home: &Path,
@@ -146,6 +161,22 @@ pub fn check_named_database_free(
     dir: &Path,
     file: &str,
 ) -> Result<()> {
+    if database.eq_ignore_ascii_case(dotenv::PLACEHOLDER) {
+        // Refused when it is another project's by name, or this folder is a copy of one that uses it.
+        let declared = owner(home, &database_key(engine, database), dir, |p| {
+            dbcmd::name_for_project(&p.name).eq_ignore_ascii_case(database)
+        });
+        if declared.is_none() {
+            return match copied_from(home, engine, database, dir) {
+                None => Ok(()),
+                Some(other) => bail!(
+                    "{file} here has the same APP_KEY and database '{database}' as the project in {}, \
+                     so it looks like a copy. Change the database name in {file}",
+                    other.display()
+                ),
+            };
+        }
+    }
     let Some(other) = database_owner(home, engine, database, dir) else {
         return Ok(());
     };

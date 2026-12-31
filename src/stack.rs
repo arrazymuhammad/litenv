@@ -447,6 +447,10 @@ fn claim_all(home: &Path, project: &config::Project, dir: &Path) -> Result<()> {
         crate::projects::claim_database(home, engine, database, dir)?;
     }
     for named in dotenv::named(dir, &project.root) {
+        // Nobody's: see `check_named_database_free`.
+        if named.database.eq_ignore_ascii_case(dotenv::PLACEHOLDER) {
+            continue;
+        }
         let engine = named
             .engines
             .iter()
@@ -1608,6 +1612,28 @@ mod tests {
         let toml = "name = 'shop'\ndomain = 'b.test'\n[db]\nengine = 'mariadb'\n";
         let (b_project, b) = project_in(d.path(), "b", toml, "");
         assert!(check_claims(d.path(), &b_project, &b).is_err());
+    }
+
+    #[test]
+    fn unrelated_apps_may_both_use_laravels_default_database_name() {
+        let d = tempfile::tempdir().unwrap();
+        let toml =
+            |n: &str| format!("name = '{n}'\ndomain = '{n}.test'\n[db]\nengine = 'mariadb'\n");
+        let env =
+            |key: &str| format!("APP_KEY=base64:{key}\nDB_CONNECTION=mysql\nDB_DATABASE=laravel\n");
+        let (first, a) = project_in(d.path(), "shop", &toml("shop"), &env("one"));
+        crate::projects::remember(d.path(), &a).unwrap();
+        claim_all(d.path(), &first, &a).unwrap();
+        let (second, b) = project_in(d.path(), "crm", &toml("crm"), &env("two"));
+        check_claims(d.path(), &second, &b).unwrap();
+        crate::projects::remember(d.path(), &b).unwrap();
+        claim_all(d.path(), &second, &b).unwrap();
+        // A copy keeps the APP_KEY, also the copy of the app that was not started first or last.
+        for (folder, key) in [("shop2", "one"), ("crm2", "two")] {
+            let (copy, c) = project_in(d.path(), folder, &toml(folder), &env(key));
+            let why = check_claims(d.path(), &copy, &c).unwrap_err().to_string();
+            assert!(why.contains("APP_KEY"), "{why}");
+        }
     }
 
     #[test]
