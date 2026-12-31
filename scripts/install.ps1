@@ -33,11 +33,22 @@ function Set-LitEnvPath([bool]$Add) {
 }
 
 if ($Uninstall) {
-    if (Test-Path $exe) {
-        & $exe skill remove
-        Remove-Item $exe -Force; "Removed $exe"
-    }
+    # First, so that nothing below can leave a PATH entry behind.
     if (-not $NoPath) { Set-LitEnvPath $false }
+    if (Test-Path $exe) {
+        # The tray and the page run from the file. A litenv too old or broken for this still goes.
+        & $exe skill remove
+        & $exe tray --stop
+        & $exe ui --stop
+        try {
+            Remove-Item $exe -Force
+            "Removed $exe"
+        } catch {
+            # Running programs (a site's watcher, an AI agent) lock it against deleting, not against renaming.
+            Move-Item $exe "$exe.$PID.old" -Force
+            "litenv is still running, so the file was renamed to $exe.$PID.old. Delete $Destination after closing it (``litenv down --all``, your AI agents)."
+        }
+    }
     'Your LitEnv home (%USERPROFILE%\.litenv) was not touched; run "litenv purge" before uninstalling to remove it.'
     return
 }
