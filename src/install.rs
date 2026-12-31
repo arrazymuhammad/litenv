@@ -240,6 +240,23 @@ fn pick_installed(installed: &[String], tool: &str, req: &str) -> Result<String>
     }
 }
 
+/// The service whose program lies in `dir`, if one is running. `root` is the `bin` folder of the home.
+fn runs_from(root: &Path, dir: &Path) -> Result<Option<String>> {
+    let Some(home) = root.parent() else {
+        return Ok(None);
+    };
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let dir_real = real(dir);
+    Ok(crate::proc::Supervisor::new(home)
+        .list()?
+        .into_iter()
+        .find(|(s, up)| {
+            *up && (Path::new(&s.exe).starts_with(dir)
+                || real(Path::new(&s.exe)).starts_with(&dir_real))
+        })
+        .map(|(s, _)| s.name))
+}
+
 /// Removes `root/<tool>/<version>`. The version string is never used as a path until it has been matched
 /// against the folder names that actually exist, so `..` or path separators cannot escape `root`.
 pub fn uninstall_in(
@@ -253,12 +270,20 @@ pub fn uninstall_in(
     let version = pick_installed(&installed, tool, req)?;
     let dir = root.join(tool).join(&version);
     if !dry_run {
-        fs::remove_dir_all(&dir).with_context(|| {
-            format!(
-                "could not remove {}. If a {tool} process is running, stop it first (`litenv down`)",
-                dir.display()
-            )
-        })?;
+        let in_use = format!(
+            "could not remove {}. If a {tool} process is running, stop it first (`litenv down --all`); nothing was removed",
+            dir.display()
+        );
+        if let Some(name) = runs_from(root, &dir)? {
+            bail!("{name} is running. {in_use}");
+        }
+        // All or nothing: a folder that can be moved aside has no file held open.
+        let aside = root
+            .join(tool)
+            .join(format!(".tmp-remove-{version}-{}", std::process::id()));
+        fs::rename(&dir, &aside).context(in_use)?;
+        fs::remove_dir_all(&aside)
+            .with_context(|| format!("removed, but {} is left over", aside.display()))?;
         // drop the now-empty tool folder so `status` stays tidy
         let _ = fs::remove_dir(root.join(tool));
     }
@@ -1062,6 +1087,28 @@ mod tests {
             sha256_file(&p).unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_running_tool_is_not_uninstalled_halfway() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("bin");
+        let dir = root.join("nginx").join("1.0.0");
+        fs::create_dir_all(dir.join("conf")).unwrap();
+        fs::write(dir.join("conf/mime.types"), "x").unwrap();
+        let exe = dir.join("nginx.exe");
+        let ping = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32/PING.EXE");
+        fs::copy(ping, &exe).unwrap();
+        let sup = crate::proc::Supervisor::new(home.path());
+        let args = ["-n", "30", "127.0.0.1"].map(String::from);
+        sup.start("nginx", &exe, &args, &std::env::temp_dir(), None)
+            .unwrap();
+        let out = uninstall_in(&root, "nginx", "1.0.0", false);
+        let whole = dir.join("conf/mime.types").is_file();
+        sup.stop("nginx", None, std::time::Duration::from_secs(1))
+            .unwrap();
+        assert!(out.is_err() && whole, "whole: {whole}");
     }
 }
 
