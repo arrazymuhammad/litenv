@@ -22,12 +22,33 @@ pub fn home() -> Result<PathBuf> {
 pub fn same(a: &std::path::Path, b: &std::path::Path) -> bool {
     let real = |p: &std::path::Path| {
         let p = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-        let p = p.to_string_lossy().replace('/', "\\");
-        p.trim_start_matches(r"\\?\")
-            .trim_end_matches('\\')
-            .to_lowercase()
+        normalized(&p.to_string_lossy(), cfg!(windows))
     };
     real(a) == real(b)
+}
+
+fn normalized(path: &str, windows: bool) -> String {
+    // Elsewhere `Blog` and `blog` are two folders, and a backslash is part of a name.
+    if !windows {
+        return path.trim_end_matches('/').to_string();
+    }
+    let p = path.replace('/', "\\");
+    p.trim_start_matches(r"\\?\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+/// The path of this program, also after an update replaced it while it runs.
+pub fn this_exe() -> std::io::Result<PathBuf> {
+    std::env::current_exe().map(without_deleted)
+}
+
+/// Linux names the program of a running process `<path> (deleted)` once the file was replaced.
+fn without_deleted(exe: PathBuf) -> PathBuf {
+    match exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+        Some(before) => PathBuf::from(before),
+        None => exe,
+    }
 }
 
 pub fn bin_dir() -> Result<PathBuf> {
@@ -45,6 +66,33 @@ pub fn hosts_file() -> PathBuf {
         PathBuf::from(root).join("System32\\drivers\\etc\\hosts")
     } else {
         PathBuf::from("/etc/hosts")
+    }
+}
+
+#[cfg(test)]
+mod any_system_tests {
+    use super::*;
+
+    #[test]
+    fn only_windows_ignores_case_in_paths() {
+        assert_eq!(normalized(r"D:\Blog\", true), normalized("d:/blog", true));
+        assert_ne!(
+            normalized("/home/k/Blog", false),
+            normalized("/home/k/blog", false)
+        );
+        assert_eq!(
+            normalized("/home/k/blog/", false),
+            normalized("/home/k/blog", false)
+        );
+    }
+
+    #[test]
+    fn a_replaced_program_keeps_its_path() {
+        let gone = PathBuf::from("/usr/local/bin/litenv (deleted)");
+        assert_eq!(
+            without_deleted(gone),
+            PathBuf::from("/usr/local/bin/litenv")
+        );
     }
 }
 

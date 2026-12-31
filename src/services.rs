@@ -170,7 +170,7 @@ pub fn plan(dir: &Path, processes: &[(String, Vec<String>)]) -> Result<Plan> {
     if processes.is_empty() {
         return Ok(Plan::default());
     }
-    let rt = runtime::available()?;
+    let rt = runtime::available_in(dir)?;
     let path = runtime::joined_path(&rt.path)?;
     let launches = processes
         .iter()
@@ -499,5 +499,18 @@ mod tests {
         }
         let (exe, args) = launch(Path::new("php.exe"), &["a b".into()]).unwrap();
         assert_eq!((exe, args), (PathBuf::from("php.exe"), vec!["a b".into()]));
+    }
+
+    #[test]
+    fn a_project_gets_its_own_runtimes_from_any_folder() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(
+            d.path().join(config::FILE_NAME),
+            "name = 'a'\ndomain = 'a.test'\n[php]\nversion = '99.9'\n",
+        )
+        .unwrap();
+        let processes = vec![("q".to_string(), vec!["php".to_string()])];
+        let why = plan(d.path(), &processes).map(|_| ()).unwrap_err();
+        assert!(why.to_string().contains("99.9"), "{why:#}");
     }
 }

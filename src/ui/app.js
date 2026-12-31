@@ -347,7 +347,7 @@ function act(p, name, doing) {
 function forget(p) {
   return working(p.path, 'Removing…', async () => {
     await tool('project_forget', { path: p.path });
-    notice(`${p.name} is off the list. Its files were not changed.`, 'good');
+    notice(`${p.name} is off the list, and its domain and database name are free for another project. Its files were not changed.`, 'good');
   });
 }
 

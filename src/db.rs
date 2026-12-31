@@ -324,22 +324,63 @@ fn init_data(engine: Engine, home: &Path, dir: &Path, bin: &Path) -> Result<()> 
     Ok(())
 }
 
+/// The newest series that has a data folder.
+fn data_series(home: &Path, engine: Engine) -> Option<String> {
+    fs::read_dir(home.join("data").join(engine.name()))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().join(engine.marker()).exists())
+        .filter_map(|e| e.file_name().into_string().ok())
+        // Not `12.init`, what a failed first start leaves behind.
+        .filter(|n| n.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        .max_by_key(|n| crate::registry::parse_ver(n))
+}
+
+/// The installed version to run. `installed` is newest first. A requested version is taken as asked.
+/// Without one, the server stays with the data: a newer series would start with no databases at all.
+fn pick_version(
+    home: &Path,
+    engine: Engine,
+    req: Option<&str>,
+    installed: &[String],
+) -> Result<String> {
+    let name = engine.name();
+    let series = req.is_none().then(|| data_series(home, engine)).flatten();
+    let found = installed.iter().find(|v| match (req, &series) {
+        (Some(r), _) => crate::registry::matches_req(v, r),
+        (None, Some(s)) => engine.series(v) == *s,
+        (None, None) => true,
+    });
+    if let Some(version) = found {
+        return Ok(version.clone());
+    }
+    if let Some(s) = series {
+        coded!(
+            NOT_INSTALLED,
+            "your {name} databases were made with {name} {s}, which is not installed. Fix: litenv install {name} {s} \
+             (or set `[db] version` in litenv.toml to start another version with no databases)"
+        );
+    }
+    let r = req.map(|r| format!(" {r}")).unwrap_or_default();
+    coded!(
+        NOT_INSTALLED,
+        "{name}{r} is not installed. Fix: litenv install {name}{r}"
+    )
+}
+
 /// Start the server (version request from `[db] version`), or return the one already running.
 pub fn start(home: &Path, sup: &Supervisor, engine: Engine, req: Option<&str>) -> Result<Started> {
     let name = engine.name();
-    let Some(version) = install::installed_newest(name, req)? else {
-        let r = req.map(|r| format!(" {r}")).unwrap_or_default();
-        coded!(
-            NOT_INSTALLED,
-            "{name}{r} is not installed. Fix: litenv install {name}{r}"
-        );
-    };
-
     if let Some(svc) = sup.running(name)? {
         let running = version_of(&svc.exe);
-        if req.is_some() && engine.series(&running) != engine.series(&version) {
+        let wanted = req
+            .map(|_| pick_version(home, engine, req, &install::installed_all(name)?))
+            .transpose()?;
+        if wanted.is_some_and(|w| engine.series(&running) != engine.series(&w)) {
             bail!(
-                "{name} {running} is running but this project wants {version}. Run `litenv down --all` first"
+                "{name} {running} is running but this project wants {}. Run `litenv down --all` first",
+                req.unwrap_or_default()
             );
         }
         return Ok(Started {
@@ -351,6 +392,7 @@ pub fn start(home: &Path, sup: &Supervisor, engine: Engine, req: Option<&str>) -
         });
     }
 
+    let version = pick_version(home, engine, req, &install::installed_all(name)?)?;
     let port = engine.port();
     #[cfg(unix)]
     if let Some((what, fix)) = stack::linux_port_problem(port) {
@@ -446,5 +488,26 @@ mod tests {
             assert!(init_data(engine, Path::new("h"), d.path(), Path::new("no-such")).is_err());
             assert!(d.path().join("keep.txt").is_file());
         }
+    }
+
+    #[test]
+    fn a_newer_server_does_not_hide_the_existing_databases() {
+        let d = tempfile::tempdir().unwrap();
+        let installed = ["12.3.2".to_string(), "11.4.5".to_string()];
+        let pick =
+            |req: Option<&str>, have: &[String]| pick_version(d.path(), Engine::Mariadb, req, have);
+        assert_eq!(pick(None, &installed).unwrap(), "12.3.2", "no data yet");
+        let data = d.path().join("data/mariadb/11.4/mysql");
+        fs::create_dir_all(data).unwrap();
+        // A half-made folder is not data.
+        fs::create_dir_all(d.path().join("data/mariadb/12.init/mysql")).unwrap();
+        assert_eq!(pick(None, &installed).unwrap(), "11.4.5");
+        assert_eq!(
+            pick(Some("12.3"), &installed).unwrap(),
+            "12.3.2",
+            "asked for"
+        );
+        let e = pick(None, &installed[..1]).unwrap_err().to_string();
+        assert!(e.contains("litenv install mariadb 11.4"), "{e}");
     }
 }

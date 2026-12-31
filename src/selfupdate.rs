@@ -164,7 +164,7 @@ fn extract_exe(archive: &Path, to: &Path) -> Result<()> {
 
 pub fn run(check: bool, json_out: bool) -> Result<()> {
     let current = env!("CARGO_PKG_VERSION");
-    let exe = std::env::current_exe().context("where this program is")?;
+    let exe = crate::paths::this_exe().context("where this program is")?;
     let client = registry::client()?;
     let release = latest(&client).context("could not ask GitHub for the newest release")?;
     let available = newer(&release.version, current);

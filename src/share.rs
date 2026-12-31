@@ -109,6 +109,37 @@ pub fn restore(home: &Path, sup: &Supervisor, domain: &str, vhost: &Path) -> Res
     fs::write(vhost, text).with_context(|| format!("writing {}", vhost.display()))
 }
 
+/// Called by `up` before it writes the vhost of `dir`: a tunnel that was opened for another project must
+/// not start showing this one.
+pub fn drop_foreign(home: &Path, sup: &Supervisor, domain: &str, dir: &Path) -> Result<bool> {
+    let owner = webconf::project_of(&web::vhost(home, domain));
+    if owner.is_some_and(|p| paths::same(&p, dir)) {
+        return Ok(false);
+    }
+    stop_tunnel(home, sup, domain)
+}
+
+/// `share --stop`: ends the tunnels of the project in `dir`.
+fn stop_shares(home: &Path, sup: &Supervisor, domain: &str, dir: &Path) -> Result<bool> {
+    // Also under a domain the project had before `domain` in its litenv.toml was changed.
+    let mut domains = stack::other_domains(home, dir, domain);
+    domains.push(domain.to_string());
+    let (mut stopped, mut changed) = (false, false);
+    for domain in domains {
+        stopped |= stop_tunnel(home, sup, &domain)?;
+        let vhost = web::vhost(home, &domain);
+        if webconf::project_of(&vhost).is_some_and(|p| paths::same(&p, dir)) {
+            let text = fs::read_to_string(&vhost)?;
+            fs::write(&vhost, without_public_block(&text))?;
+            changed = true;
+        }
+    }
+    if changed {
+        stack::reload_server(home, sup)?;
+    }
+    Ok(stopped)
+}
+
 /// Ends the tunnel of one site. The vhost is the caller's business.
 pub fn stop_tunnel(home: &Path, sup: &Supervisor, domain: &str) -> Result<bool> {
     let _ = fs::remove_file(host_file(home, domain));
@@ -149,12 +180,7 @@ pub fn run(stop: bool, json_out: bool) -> Result<()> {
     let ours = webconf::project_of(&vhost).is_some_and(|p| paths::same(&p, dir));
 
     if stop {
-        let stopped = stop_tunnel(&home, &sup, &domain)?;
-        if ours {
-            let text = fs::read_to_string(&vhost)?;
-            fs::write(&vhost, without_public_block(&text))?;
-            stack::reload_server(&home, &sup)?;
-        }
+        let stopped = stop_shares(&home, &sup, &domain, dir)?;
         if json_out {
             println!(
                 "{}",
@@ -283,5 +309,51 @@ mod tests {
         assert!(public.contains("proxy_pass https://127.0.0.1:9101;"));
         assert!(public.contains("X-Forwarded-Proto https;") && !public.contains("ssl"));
         assert_eq!(without_public_block(&shared), vhost);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_tunnel_does_not_pass_to_another_project() {
+        let d = tempfile::tempdir().unwrap();
+        let (home, a, b) = (d.path(), d.path().join("a"), d.path().join("b"));
+        let sup = Supervisor::new(home);
+        let vhost = web::vhost(home, "x.test");
+        fs::create_dir_all(vhost.parent().unwrap()).unwrap();
+        fs::write(&vhost, webconf::project_line(&a)).unwrap();
+        // Stands in for cloudflared.
+        let ping = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32/PING.EXE");
+        let args = ["-n", "30", "127.0.0.1"].map(String::from);
+        let name = service_name("x.test");
+        sup.start(&name, &ping, &args, &std::env::temp_dir(), None)
+            .unwrap();
+        assert!(!drop_foreign(home, &sup, "x.test", &a).unwrap());
+        assert!(
+            sup.running(&name).unwrap().is_some(),
+            "its own tunnel stays"
+        );
+        let dropped = drop_foreign(home, &sup, "x.test", &b).unwrap();
+        let alive = sup.running(&name).unwrap().is_some();
+        sup.stop(&name, None, Duration::from_secs(1)).unwrap();
+        assert!(dropped && !alive, "another project must not inherit it");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stopping_a_share_finds_the_tunnel_of_the_old_domain() {
+        let d = tempfile::tempdir().unwrap();
+        let (home, a) = (d.path(), d.path().join("a"));
+        let sup = Supervisor::new(home);
+        let vhost = web::vhost(home, "old.test");
+        fs::create_dir_all(vhost.parent().unwrap()).unwrap();
+        fs::write(&vhost, webconf::project_line(&a)).unwrap();
+        let ping = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32/PING.EXE");
+        let args = ["-n", "30", "127.0.0.1"].map(String::from);
+        let name = service_name("old.test");
+        sup.start(&name, &ping, &args, &std::env::temp_dir(), None)
+            .unwrap();
+        let stopped = stop_shares(home, &sup, "new.test", &a).unwrap();
+        let alive = sup.running(&name).unwrap().is_some();
+        sup.stop(&name, None, Duration::from_secs(1)).unwrap();
+        assert!(stopped && !alive);
     }
 }

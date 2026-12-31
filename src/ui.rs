@@ -323,7 +323,7 @@ fn record_file(home: &Path) -> PathBuf {
 /// Changes when litenv.exe is replaced, so an old server is not mistaken for this build's.
 fn build_stamp() -> String {
     let of_exe = || -> Option<String> {
-        let meta = std::env::current_exe().ok()?.metadata().ok()?;
+        let meta = crate::paths::this_exe().ok()?.metadata().ok()?;
         let changed = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
         Some(format!("{}-{}", meta.len(), changed.as_secs()))
     };
@@ -363,7 +363,7 @@ fn start(home: &Path, port: u16) -> Result<Record> {
     let _ = fs::remove_file(record_file(home));
     fs::create_dir_all(home.join("conf"))?;
     let home_full = std::path::absolute(home)?;
-    let mut cmd = Command::new(std::env::current_exe()?);
+    let mut cmd = Command::new(crate::paths::this_exe()?);
     cmd.args([
         "ui",
         "--foreground",

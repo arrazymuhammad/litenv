@@ -1,5 +1,5 @@
-//! Writing the database connection into a project's `.env` (only when `[db] write_env = true`).
-//! Every other line is kept as it is.
+//! A project's own database settings: `.env` (and WordPress's `wp-config.php`) as the app reads them, and
+//! writing the connection into `.env` (only when `[db] write_env = true`, keeping every other line).
 
 use crate::db::Engine;
 use anyhow::{Context, Result};
@@ -46,6 +46,95 @@ fn merge(text: &str, set: &[(&str, String)]) -> String {
         }
     }
     out.join(eol) + eol
+}
+
+/// A database on this PC's servers that a project's own files name. That is what its app opens, whatever
+/// litenv.toml says.
+pub struct Named {
+    /// The servers that could be meant: MariaDB and MySQL share a port and a protocol.
+    pub engines: &'static [Engine],
+    pub database: String,
+    pub file: &'static str,
+}
+
+const MYSQL_LIKE: &[Engine] = &[Engine::Mariadb, Engine::Mysql];
+
+fn local(host: &str) -> bool {
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "" | "127.0.0.1" | "localhost" | "::1"
+    )
+}
+
+/// The value of `key` in a `.env`. The last line that sets it counts.
+fn value(text: &str, key: &str) -> Option<String> {
+    text.lines().rev().find_map(|line| {
+        let line = line.trim();
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let (k, v) = line.split_once('=')?;
+        if k.trim() != key {
+            return None;
+        }
+        let v = v.trim();
+        Some(match v.chars().next() {
+            Some(q @ ('"' | '\'')) => v[1..].split(q).next().unwrap_or("").to_string(),
+            _ => v.split(" #").next().unwrap_or("").trim().to_string(),
+        })
+    })
+}
+
+fn from_env(text: &str) -> Option<Named> {
+    let get = |key: &str| value(text, key).unwrap_or_default();
+    let port = get("DB_PORT");
+    let engines: &[Engine] = match get("DB_CONNECTION").as_str() {
+        "pgsql" | "postgres" => &[Engine::Postgres],
+        "mysql" | "mariadb" => MYSQL_LIKE,
+        "" if port == "5432" => &[Engine::Postgres],
+        "" => MYSQL_LIKE,
+        _ => return None,
+    };
+    let ours = port.is_empty() || port == engines[0].port().to_string();
+    let database = get("DB_DATABASE");
+    (ours && local(&get("DB_HOST")) && !database.is_empty()).then_some(Named {
+        engines,
+        database,
+        file: ".env",
+    })
+}
+
+/// The second quoted text of `define( 'KEY', 'value' );`.
+fn defined(text: &str, key: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("define")?;
+        let mut quoted = rest.split(['\'', '"']).skip(1).step_by(2);
+        (quoted.next()? == key).then(|| quoted.next().unwrap_or("").to_string())
+    })
+}
+
+fn from_wp_config(text: &str) -> Option<Named> {
+    let host = defined(text, "DB_HOST").unwrap_or_default();
+    let (host, port) = match host.rsplit_once(':') {
+        Some((h, p)) if p.parse::<u16>().is_ok() => (h.to_string(), p.to_string()),
+        _ => (host, String::new()),
+    };
+    let database = defined(text, "DB_NAME")?;
+    let ours = port.is_empty() || port == Engine::Mariadb.port().to_string();
+    (ours && local(&host) && !database.is_empty()).then_some(Named {
+        engines: MYSQL_LIKE,
+        database,
+        file: "wp-config.php",
+    })
+}
+
+/// The databases the files in `dir` point at. `root` is the web root, where WordPress may sit.
+pub fn named(dir: &Path, root: &str) -> Vec<Named> {
+    let read = |p: std::path::PathBuf| fs::read_to_string(p).ok();
+    let env = read(dir.join(".env")).and_then(|t| from_env(&t));
+    let wp = [dir.to_path_buf(), dir.join(root)]
+        .into_iter()
+        .find_map(|d| read(d.join("wp-config.php")))
+        .and_then(|t| from_wp_config(&t));
+    env.into_iter().chain(wp).collect()
 }
 
 /// Returns false when the project has no `.env`: it is never created from nothing.

@@ -101,7 +101,12 @@ fn default_root() -> String {
 
 /// Walk up from the current directory to find litenv.toml.
 pub fn find_file() -> Option<PathBuf> {
-    let mut dir = std::env::current_dir().ok()?;
+    find_file_from(&std::env::current_dir().ok()?)
+}
+
+/// The same from `start`.
+pub fn find_file_from(start: &Path) -> Option<PathBuf> {
+    let mut dir = start.to_path_buf();
     loop {
         let candidate = dir.join(FILE_NAME);
         if candidate.is_file() {
@@ -116,8 +121,10 @@ pub fn find_file() -> Option<PathBuf> {
 pub fn load(path: &Path) -> Result<Project> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let p: Project =
+    let mut p: Project =
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    // A domain has no case, but service and file names are built from it.
+    p.domain.make_ascii_lowercase();
     check_domain(&p.domain).with_context(|| format!("in {}", path.display()))?;
     if let Some(server) = &p.server {
         crate::web::Server::from_name(server).with_context(|| format!("in {}", path.display()))?;
@@ -525,6 +532,14 @@ pub fn status(json: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_case_of_a_domain_does_not_matter() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join(FILE_NAME);
+        std::fs::write(&file, "name = 'a'\ndomain = 'Case.test'\n").unwrap();
+        assert_eq!(load(&file).unwrap().domain, "case.test");
+    }
 
     const SAMPLE: &str = "# my app\nname = \"app\"\ndomain = \"app.test\"\nextra = \"keep me\"\n\n[php]\nversion = \"8.2\" # old\n";
 

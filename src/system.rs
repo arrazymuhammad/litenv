@@ -174,7 +174,7 @@ pub fn autostart(action: Autostart, json_out: bool) -> Result<()> {
                 list.push(dir);
             }
             save(&home, &list)?;
-            register(&std::env::current_exe()?, &home)?;
+            register(&crate::paths::this_exe()?, &home)?;
         }
         Autostart::Disable => {
             let dir = project_dir()?;
@@ -186,7 +186,7 @@ pub fn autostart(action: Autostart, json_out: bool) -> Result<()> {
         }
         Autostart::Status => {}
         Autostart::Run { .. } => {
-            let exe = std::env::current_exe()?;
+            let exe = crate::paths::this_exe()?;
             let mut failed = 0;
             for dir in &list {
                 let ok = Command::new(&exe)
@@ -328,6 +328,7 @@ pub fn purge(yes: bool, data: bool, json_out: bool) -> Result<()> {
     // Order matters: services hold files open, and the CA files are needed to untrust it.
     stack::stop_everything()?;
     crate::ui::stop(&home);
+    crate::tray::close();
     if login {
         remove_login_entry(&home)?;
     }

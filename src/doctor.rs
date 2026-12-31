@@ -1,5 +1,5 @@
 use crate::proc::Supervisor;
-use crate::{config, install, paths};
+use crate::{config, install, paths, share, web};
 use anyhow::Result;
 use serde::Serialize;
 use std::net::TcpListener;
@@ -197,22 +197,72 @@ struct Fix {
     detail: String,
 }
 
+/// The sites whose config still sends requests to `port`.
+fn sites_using(home: &std::path::Path, port: u16) -> Vec<String> {
+    let needles = [format!("127.0.0.1:{port}"), format!("[::1]:{port}")];
+    let sends = |file: &std::path::Path| {
+        std::fs::read_to_string(file).is_ok_and(|text| {
+            text.lines()
+                .filter(|l| !l.trim_start().starts_with("listen "))
+                .any(|l| {
+                    needles.iter().any(|n| {
+                        l.match_indices(n.as_str()).any(|(i, _)| {
+                            !l[i + n.len()..].starts_with(|c: char| c.is_ascii_digit())
+                        })
+                    })
+                })
+        })
+    };
+    web::site_files(home)
+        .iter()
+        .filter_map(|f| f.file_stem()?.to_str().map(String::from))
+        .filter(|d| sends(&web::vhost(home, d)) || sends(&web::backend_file(home, d)))
+        .collect()
+}
+
+/// Forgets the services that ended. A port that a served site still sends requests to must not look free:
+/// another project would get it, and with it those requests.
+fn clear_dead(home: &std::path::Path, sup: &Supervisor) -> Vec<Fix> {
+    let mut done = Vec::new();
+    let serving = web::running(sup).ok().flatten().is_some();
+    for name in dead_services(sup) {
+        let port = sup.load(&name).ok().flatten().and_then(|s| s.port);
+        let sites = port.map_or_else(Vec::new, |p| sites_using(home, p));
+        let (ok, detail) = if serving && !sites.is_empty() {
+            match sup.restart(&name) {
+                Ok(_) => (true, "started it again; a site sends to its port".into()),
+                Err(e) => (
+                    false,
+                    format!(
+                        "kept, because {} still sends to its port. Run `litenv down` and `litenv up` there ({e:#})",
+                        sites.join(", ")
+                    ),
+                ),
+            }
+        } else {
+            // With no web server running the site's config is left over, and goes too.
+            for domain in &sites {
+                let _ = share::stop_tunnel(home, sup, domain);
+                web::remove_site(home, domain);
+            }
+            match sup.stop(&name, None, std::time::Duration::ZERO) {
+                Ok(_) => (true, "removed the record of a stopped service".into()),
+                Err(e) => (false, format!("{e:#}")),
+            }
+        };
+        done.push(Fix { name, ok, detail });
+    }
+    done
+}
+
 /// Only what cannot hurt: install missing tools (verified downloads) and forget dead services. It does
 /// not stop other programs, edit the hosts file or touch certificates.
 fn apply_fixes(sup: &Supervisor) -> Vec<Fix> {
     let mut done = Vec::new();
     // An `up` running at the same time may be starting a service again that looked dead a moment ago.
     let lock = paths::home().and_then(|h| crate::proc::lock(&h));
-    for name in dead_services(sup) {
-        let r = sup.stop(&name, None, std::time::Duration::ZERO);
-        done.push(Fix {
-            detail: match &r {
-                Ok(_) => "removed the record of a stopped service".into(),
-                Err(e) => format!("{e:#}"),
-            },
-            ok: r.is_ok(),
-            name,
-        });
+    if let Ok(home) = paths::home() {
+        done.extend(clear_dead(&home, sup));
     }
     drop(lock);
     let project = config::find_file().and_then(|f| config::load(&f).ok());
@@ -524,5 +574,39 @@ mod tests {
         assert!(check_port(port, "x", false).ok);
         let c = check_port(port, "x", true);
         assert!(!c.ok && !c.fix.unwrap().contains("taskkill"));
+    }
+
+    fn dead_worker(home: &std::path::Path) -> Supervisor {
+        let sup = Supervisor::new(home);
+        std::fs::create_dir_all(home.join("run")).unwrap();
+        let record = serde_json::json!({ "name": "php-w.test-1", "pid": u32::MAX - 1,
+            "exe": "x", "port": 19000, "started": 1 });
+        std::fs::write(sup.state_path("php-w.test-1"), record.to_string()).unwrap();
+        let vhost = crate::web::vhost(home, "w.test");
+        std::fs::create_dir_all(vhost.parent().unwrap()).unwrap();
+        std::fs::write(&vhost, "upstream u {\n    server 127.0.0.1:19000;\n}\n").unwrap();
+        sup
+    }
+
+    #[test]
+    fn a_port_a_site_still_sends_to_is_not_given_away() {
+        let d = tempfile::tempdir().unwrap();
+        let sup = dead_worker(d.path());
+        let me = std::process::id();
+        let server = serde_json::json!({ "name": "nginx", "pid": me,
+            "exe": std::env::current_exe().unwrap(), "port": 80,
+            "started": crate::proc::created(me).unwrap() });
+        std::fs::write(sup.state_path("nginx"), server.to_string()).unwrap();
+        clear_dead(d.path(), &sup);
+        assert!(sup.load("php-w.test-1").unwrap().is_some(), "port freed");
+    }
+
+    #[test]
+    fn a_stale_site_goes_together_with_its_record() {
+        let d = tempfile::tempdir().unwrap();
+        let sup = dead_worker(d.path());
+        clear_dead(d.path(), &sup);
+        assert!(sup.load("php-w.test-1").unwrap().is_none());
+        assert!(!crate::web::vhost(d.path(), "w.test").exists());
     }
 }

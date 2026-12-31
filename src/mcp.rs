@@ -61,7 +61,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "project_forget",
-        about: "Take a folder off the projects list. Nothing in the folder changes.",
+        about: "Take a folder off the projects list and free its domain and database name, so another project may take them (and then drop that database). Refused while the site runs. Nothing in the folder changes. Ask the user before using it to get past a 'belongs to the project in' refusal.",
         params: &[("path", "string", true, "absolute path of the folder")],
     },
     Tool {
@@ -437,7 +437,7 @@ pub fn has_tool(name: &str) -> bool {
 /// Run a tool. Returns the text for the agent and whether it failed.
 pub fn call(name: &str, args: &Value) -> Result<(String, bool)> {
     let (argv, dir) = command_for(name, args)?;
-    let mut cmd = Command::new(std::env::current_exe()?);
+    let mut cmd = Command::new(crate::paths::this_exe()?);
     // Our stdin carries the protocol; a child must not read it.
     cmd.args(&argv).stdin(Stdio::null());
     if let Some(d) = dir {
@@ -533,7 +533,7 @@ pub fn install(client: &str, dry_run: bool, json_out: bool) -> Result<()> {
     let (file, key) = client_file(client)?;
     let mut entry = json!({
         "type": "stdio",
-        "command": std::env::current_exe()?,
+        "command": crate::paths::this_exe()?,
         "args": ["mcp"],
     });
     // The full path: the client starts the server in a folder of its own choice.

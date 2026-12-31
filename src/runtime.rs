@@ -98,7 +98,14 @@ pub fn resolve() -> Result<Runtime> {
 
 /// The same, also when LitEnv has no runtime at all: a project's program may be installed otherwise.
 pub(crate) fn available() -> Result<Runtime> {
-    let project = config::find_file().map(|p| config::load(&p)).transpose()?;
+    available_in(&std::env::current_dir()?)
+}
+
+/// The runtimes of the project that `dir` is in. `park` starts projects from another folder.
+pub(crate) fn available_in(dir: &Path) -> Result<Runtime> {
+    let project = config::find_file_from(dir)
+        .map(|p| config::load(&p))
+        .transpose()?;
     let project = project.as_ref();
     let home = paths::home()?;
     let mut rt = Runtime {

@@ -22,6 +22,10 @@ pub struct Svc {
     pub port: Option<u16>,
     /// Creation time of the process, in Unix seconds.
     pub started: u64,
+    /// Linux: which start of the system, and when in it. Unlike `started` it does not move when the clock
+    /// is corrected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<String>,
 }
 
 pub struct Supervisor {
@@ -177,6 +181,7 @@ impl Supervisor {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs())
             }),
+            stamp: stamp(child.id()),
         };
         // Dropping `child` does not kill it; the service now outlives this process.
         drop(child);
@@ -335,6 +340,23 @@ pub fn end_if_from(pid: u32, dir: &Path) -> bool {
 
 /// How far a recorded start may be from the creation time of the process.
 const START_SLACK: u64 = 5;
+
+/// Whether the process that has the pid now is the one that was recorded.
+#[cfg(any(unix, test))]
+fn same_start(recorded: u64, stamp: Option<&str>, now: u64, now_stamp: Option<&str>) -> bool {
+    match (stamp, now_stamp) {
+        (Some(recorded), Some(now)) => recorded == now,
+        _ => now.abs_diff(recorded) <= START_SLACK,
+    }
+}
+
+#[cfg(windows)]
+fn stamp(_pid: u32) -> Option<String> {
+    None
+}
+
+#[cfg(unix)]
+use sys::stamp;
 
 #[cfg(windows)]
 fn alive(s: &Svc) -> bool {
@@ -530,7 +552,8 @@ pub fn runs(pid: u32, exe: &str) -> bool {
 /// interpreter.
 #[cfg(unix)]
 fn alive(s: &Svc) -> bool {
-    created(s.pid).is_some_and(|t| t.abs_diff(s.started) <= START_SLACK)
+    created(s.pid)
+        .is_some_and(|t| same_start(s.started, s.stamp.as_deref(), t, stamp(s.pid).as_deref()))
 }
 
 #[cfg(unix)]
@@ -578,6 +601,12 @@ mod sys {
         })
     }
 
+    /// The boot and the clock tick `pid` was started at.
+    pub fn stamp(pid: u32) -> Option<String> {
+        let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+        Some(format!("{}:{}", boot.trim(), stat(pid)?.get(19)?))
+    }
+
     /// When `pid` was created, in Unix seconds.
     pub fn created(pid: u32) -> Option<u64> {
         // The 22nd field of the file, counted in clock ticks since the system started.
@@ -617,6 +646,15 @@ mod sys {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_of_the_clock_does_not_change_which_process_it_is() {
+        assert!(same_start(1000, Some("boot:7"), 4600, Some("boot:7")));
+        assert!(!same_start(1000, Some("boot:7"), 1000, Some("boot:8")));
+        // A record from an earlier LitEnv has only the time.
+        assert!(same_start(1000, None, 1002, Some("boot:7")));
+        assert!(!same_start(1000, None, 4600, Some("boot:7")));
+    }
 
     fn ping() -> PathBuf {
         let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
@@ -934,6 +972,10 @@ mod unix_tests {
         let sv = Supervisor::new(d.path());
         let svc = start(&sv, "a", d.path(), "sleep 60");
         let mut old = svc.clone();
+        old.stamp = Some("another start".into());
+        assert!(!alive(&old));
+        // A record from an earlier LitEnv has only the time.
+        old.stamp = None;
         old.started -= 3600;
         assert!(!alive(&old));
         terminate(svc.pid).unwrap();

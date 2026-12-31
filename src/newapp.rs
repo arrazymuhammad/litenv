@@ -99,6 +99,7 @@ fn create_wordpress(dir: &Path) -> Result<String> {
     ));
     install::fetch_verified(&registry::client()?, &release, &archive)?;
     // After the download, so that a failed one leaves no empty database behind.
+    crate::projects::check_database_free(&paths::home()?, engine.name(), &database, dir)?;
     dbcmd::create_new(engine, &database)?;
     install::extract_zip(&archive, dir)?;
 
@@ -123,6 +124,8 @@ pub fn create(kind: &str, name: &str, link: bool, json_out: bool) -> Result<()> 
     if dir.exists() {
         bail!("{} exists already; pick another name", dir.display());
     }
+    let domain = config::domain_for(name).context("app name")?;
+    crate::projects::check_domain_free(&paths::home()?, &domain, &dir)?;
     // Creating takes minutes, so what is missing is said first.
     let needs: &[&str] = match kind {
         "laravel" => &["php", "composer", "nginx"],

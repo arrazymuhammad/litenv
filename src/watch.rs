@@ -22,7 +22,7 @@ pub fn ensure(sup: &Supervisor) -> Result<Option<Svc>> {
     if let Some(svc) = sup.running(SERVICE)? {
         return Ok(Some(svc));
     }
-    let exe = std::env::current_exe().context("where this program is")?;
+    let exe = crate::paths::this_exe().context("where this program is")?;
     let home = paths::home()?;
     let home_text = home.to_string_lossy().into_owned();
     sup.start_with_env(

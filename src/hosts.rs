@@ -134,7 +134,7 @@ fn elevate(action: Action, domains: &[&str]) -> Result<()> {
     const ERROR_CANCELLED: u32 = 1223;
 
     let wide = |s: &std::ffi::OsStr| -> Vec<u16> { s.encode_wide().chain([0]).collect() };
-    let exe = std::env::current_exe().context("cannot find litenv.exe path")?;
+    let exe = crate::paths::this_exe().context("cannot find litenv.exe path")?;
     // Each domain passed check_domain (letters, digits, '-', '.') and `action` is a fixed word, so no quoting is needed.
     let params = format!("hosts-apply {} {}", action.as_str(), domains.join(" "));
     let (verb, file, params) = (
@@ -184,7 +184,7 @@ fn elevate(action: Action, domains: &[&str]) -> Result<()> {
 /// Re-run this executable through `sudo` for the hosts-file step only.
 #[cfg(not(windows))]
 fn elevate(action: Action, domains: &[&str]) -> Result<()> {
-    let exe = std::env::current_exe().context("cannot find the litenv program")?;
+    let exe = crate::paths::this_exe().context("cannot find the litenv program")?;
     let status = crate::system_tools::sudo()
         .arg(&exe)
         .args(["hosts-apply", action.as_str()])
@@ -199,6 +199,15 @@ fn elevate(action: Action, domains: &[&str]) -> Result<()> {
         action.as_str(),
         domains.join(" ")
     )
+}
+
+/// A hosts entry is removed only by the project the domain belongs to.
+fn check_unlink(home: &std::path::Path, domain: &str, dir: &std::path::Path) -> Result<()> {
+    crate::projects::check_domain_free(home, domain, dir)?;
+    if crate::stack::foreign_site(home, domain, dir)? {
+        bail!("{domain} is another project's site; its hosts entry stays");
+    }
+    Ok(())
 }
 
 fn run(action: Action, dry_run: bool) -> Result<()> {
@@ -220,6 +229,11 @@ fn run(action: Action, dry_run: bool) -> Result<()> {
     if plan(&text, action, &domain).is_none() {
         println!("{noop_msg}");
         return Ok(());
+    }
+    if action == Action::Remove {
+        let file = config::find_file().context("project folder")?;
+        let dir = file.parent().context("project folder")?;
+        check_unlink(&paths::home()?, &domain, dir)?;
     }
     if dry_run {
         let verb = if action == Action::Add {
@@ -325,6 +339,21 @@ pub fn unlink(dry_run: bool) -> Result<()> {
 #[cfg(test)]
 mod marked_tests {
     use super::*;
+
+    #[test]
+    fn another_project_s_entry_is_not_unlinked() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let dir = d.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(config::FILE_NAME), "name='x'\ndomain='x.test'\n").unwrap();
+            dir
+        };
+        let (a, b) = (folder("a"), folder("b"));
+        crate::projects::claim_domain(d.path(), "x.test", &a).unwrap();
+        assert!(check_unlink(d.path(), "x.test", &a).is_ok());
+        assert!(check_unlink(d.path(), "x.test", &b).is_err());
+    }
 
     #[test]
     fn only_our_lines_are_listed() {

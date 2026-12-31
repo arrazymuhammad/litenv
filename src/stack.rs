@@ -6,7 +6,7 @@
 use crate::error::coded;
 use crate::proc::{self, Supervisor, Svc};
 use crate::web::{self, Server};
-use crate::{config, db, hosts, install, paths, services, share, tls, watch, webconf};
+use crate::{config, db, dotenv, hosts, install, paths, services, share, tls, watch, webconf};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -20,6 +20,8 @@ const HTTP_PORT: u16 = 80;
 const HTTPS_PORT: u16 = 443;
 const PORT_FROM: u16 = 9000;
 const PORT_TO: u16 = 9199;
+/// Where an IDE waits for Xdebug. A php-cgi worker there would get the debugger's connections.
+const XDEBUG_PORT: u16 = 9003;
 
 fn worker_name(domain: &str, n: usize) -> String {
     format!("php-{domain}-{n}")
@@ -182,8 +184,12 @@ fn start_app(
 
 /// `n` ports from the php range that nobody uses and no other LitEnv service has claimed.
 fn free_ports(n: usize, claimed: &HashSet<u16>) -> Result<Vec<u16>> {
+    pick_ports(n, claimed, port_busy)
+}
+
+fn pick_ports(n: usize, claimed: &HashSet<u16>, busy: impl Fn(u16) -> bool) -> Result<Vec<u16>> {
     let ports: Vec<u16> = (PORT_FROM..=PORT_TO)
-        .filter(|p| !claimed.contains(p) && !port_busy(*p))
+        .filter(|p| *p != XDEBUG_PORT && !claimed.contains(p) && !busy(*p))
         .take(n)
         .collect();
     if ports.len() < n {
@@ -406,6 +412,60 @@ fn retire_old_apache(home: &Path, sup: &Supervisor) -> Result<()> {
     Ok(())
 }
 
+/// The database a project with `[db]` works with.
+fn own_database(project: &config::Project) -> Option<(&'static str, String)> {
+    let engine = db::Engine::from_name(&project.db.as_ref()?.engine)?;
+    Some((engine.name(), crate::dbcmd::name_for_project(&project.name)))
+}
+
+/// Refuses a project whose domain or database name is another project's.
+fn check_claims(home: &Path, project: &config::Project, dir: &Path) -> Result<()> {
+    crate::projects::check_domain_free(home, &project.domain, dir)?;
+    if let Some((engine, database)) = own_database(project) {
+        crate::projects::check_database_free(home, engine, &database, dir)?;
+    }
+    // What the app really opens: a copied project keeps the original's .env.
+    for named in dotenv::named(dir, &project.root) {
+        for engine in named.engines {
+            crate::projects::check_named_database_free(
+                home,
+                engine.name(),
+                &named.database,
+                dir,
+                named.file,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Records the domain and databases as this project's.
+fn claim_all(home: &Path, project: &config::Project, dir: &Path) -> Result<()> {
+    crate::projects::claim_domain(home, &project.domain, dir)?;
+    let own = own_database(project);
+    if let Some((engine, database)) = &own {
+        crate::projects::claim_database(home, engine, database, dir)?;
+    }
+    for named in dotenv::named(dir, &project.root) {
+        let engine = named
+            .engines
+            .iter()
+            .find(|e| own.as_ref().is_some_and(|(o, _)| *o == e.name()))
+            .unwrap_or(&named.engines[0]);
+        crate::projects::claim_database(home, engine.name(), &named.database, dir)?;
+    }
+    Ok(())
+}
+
+/// Asked before a restart takes the site down, so that a refusal leaves it running.
+fn check_claims_here() -> Result<()> {
+    let Some(file) = config::find_file() else {
+        return Ok(());
+    };
+    let dir = file.parent().context("project folder")?;
+    check_claims(&paths::home()?, &config::load(&file)?, dir)
+}
+
 /// The project of the current folder.
 fn up_impl(link: bool) -> Result<(Value, String)> {
     let path = config::find_file().ok_or_else(|| {
@@ -439,11 +499,9 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
         );
     }
     if let Some(other) = taken_by(&sup, &home, &domain, &dir)? {
-        bail!(
-            "{domain} is already served from {}. Give this project another `domain` in litenv.toml, or run `litenv down` in that folder first",
-            other.display()
-        );
+        bail!("{}", taken_message(&domain, &other));
     }
+    check_claims(&home, &project, &dir)?;
     let server = web::wanted(&project)?;
     retire_old_apache(&home, &sup)?;
     // A config from an earlier run says nothing about the server we are about to start.
@@ -642,6 +700,7 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
             return Err(e);
         }
     }
+    share::drop_foreign(&home, &sup, &domain, &dir)?;
     let vhost = Server::Nginx.write(&home, &nginx_dir, &site)?;
     share::restore(&home, &sup, &domain, &vhost)?;
     if let Err(e) = Server::Nginx.test(&nginx_exe, &home) {
@@ -772,6 +831,7 @@ pub(crate) fn up_file(path: &Path, link: bool) -> Result<(Value, String)> {
     if let Err(e) = crate::projects::remember(&home, &dir) {
         eprintln!("warning: could not add this project to the list ({e:#})");
     }
+    claim_all(&home, &project, &dir)?;
     let running = services::start_processes(&sup, &dir, &domain, &processes)?;
     // The site works without it, so a failure is only said.
     if let Err(e) = watch::ensure(&sup) {
@@ -992,13 +1052,30 @@ fn ini_project(project: &config::Project, server: Server) -> config::Project {
 }
 
 /// Domains this project was started under before `domain` in its litenv.toml was changed.
-fn other_domains(home: &Path, project: &Path, current: &str) -> Vec<String> {
+pub(crate) fn other_domains(home: &Path, project: &Path, current: &str) -> Vec<String> {
     web::site_files(home)
         .iter()
         .filter(|f| webconf::project_of(f).is_some_and(|p| paths::same(&p, project)))
         .filter_map(|f| Some(f.file_stem()?.to_str()?.to_string()))
         .filter(|d| !d.eq_ignore_ascii_case(current))
         .collect()
+}
+
+/// Whether the site of `domain` is another folder's, so that a command run in `dir` must leave it alone,
+/// running or not.
+pub(crate) fn foreign_site(home: &Path, domain: &str, dir: &Path) -> Result<bool> {
+    Ok(match webconf::project_of(&web::vhost(home, domain)) {
+        // One whose folder is gone (moved, deleted) is nobody's.
+        Some(p) => !paths::same(&p, dir) && p.join(config::FILE_NAME).is_file(),
+        None => crate::projects::check_domain_free(home, domain, dir).is_err(),
+    })
+}
+
+fn taken_message(domain: &str, other: &Path) -> String {
+    format!(
+        "{domain} is already served from {}. Give this project another `domain` in its litenv.toml",
+        other.display()
+    )
 }
 
 /// The other project that is serving `domain` right now, if there is one.
@@ -1079,6 +1156,19 @@ fn stop_site(sup: &Supervisor, home: &Path, domain: &str, grace: Duration) -> Re
     Ok(stopped)
 }
 
+/// The hosts entries `down --unlink` removes. `domain` is this project's, `None` with `--all`.
+fn domains_to_unlink(
+    domain: Option<String>,
+    used_elsewhere: bool,
+    linked: Vec<String>,
+) -> Vec<String> {
+    match domain {
+        Some(_) if used_elsewhere => Vec::new(),
+        Some(d) => vec![d],
+        None => linked,
+    }
+}
+
 /// Stops this project's workers and removes its vhost (or everything with `all`). The server is reloaded, or
 /// stopped when no site is left. The hosts entry stays unless `unlink` (removing it needs UAC again).
 fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
@@ -1087,6 +1177,7 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
     let grace = Duration::from_secs(3);
     let mut stopped: Vec<String> = Vec::new();
     let mut domain = None;
+    let mut used_elsewhere = false;
     retire_old_apache(&home, &sup)?;
 
     if all {
@@ -1116,7 +1207,11 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
             stopped.extend(stop_site(&sup, &home, &old, grace)?);
         }
         // Another project may be using this domain; its site is not ours to stop.
-        if taken_by(&sup, &home, &project.domain, dir)?.is_none() {
+        let foreign = foreign_site(&home, &project.domain, dir)?;
+        // Its hosts entry is also not ours when the domain belongs to a project that is down.
+        used_elsewhere =
+            foreign || crate::projects::check_domain_free(&home, &project.domain, dir).is_err();
+        if !foreign {
             stopped.extend(stop_site(&sup, &home, &project.domain, grace)?);
         }
         domain = Some(project.domain);
@@ -1163,10 +1258,7 @@ fn down_impl(all: bool, unlink: bool) -> Result<(Value, String)> {
     let mut unlinked = false;
     if unlink {
         // With `--all` there is no one project: every entry LitEnv added goes.
-        let domains = match domain {
-            Some(d) => vec![d],
-            None => hosts::linked_domains()?,
-        };
+        let domains = domains_to_unlink(domain, used_elsewhere, hosts::linked_domains()?);
         let linked = hosts::linked_domains()?;
         unlinked = domains.iter().any(|d| linked.contains(d));
         hosts::remove_all(&domains)?;
@@ -1197,6 +1289,7 @@ pub fn restart(link: bool, json: bool) -> Result<()> {
     // Before `down`: a failed download must leave the site running.
     let installed = install_before_lock()?;
     let _lock = proc::lock(&paths::home()?)?;
+    check_claims_here()?;
     down_impl(false, false)?;
     print_up(link, json, installed)
 }
@@ -1220,6 +1313,7 @@ pub(crate) fn restart_if_up(file: &Path) -> Result<bool> {
         let _lock = proc::lock(&home)?;
         // A site started with --no-hosts stays that way: a restart must not raise a UAC prompt.
         let link = hosts::linked_domains()?.contains(&project.domain);
+        check_claims(&home, &project, dir)?;
         down_impl(false, false)?;
         up_file(file, link)?;
         Ok(())
@@ -1351,6 +1445,7 @@ mod tests {
                 exe: "x".into(),
                 port: Some(9000),
                 started: 0,
+                stamp: None,
             };
             fs::write(sup.state_path(name), serde_json::to_string(&s).unwrap()).unwrap();
         }
@@ -1374,10 +1469,10 @@ mod tests {
             );
             fs::write(sites.join(format!("{domain}.conf")), text).unwrap();
         };
-        site("old.test", r"D:\www\app");
-        site("new.test", r"D:\www\app");
-        site("other.test", r"D:\www\app2");
-        let got = other_domains(d.path(), Path::new(r"D:\www\app"), "new.test");
+        site("old.test", "D:/www/app");
+        site("new.test", "D:/www/app");
+        site("other.test", "D:/www/app2");
+        let got = other_domains(d.path(), Path::new("D:/www/app"), "new.test");
         assert_eq!(got, ["old.test"]);
     }
 
@@ -1392,6 +1487,7 @@ mod tests {
             exe: me.to_string_lossy().into_owned(),
             port: Some(9000),
             started: proc::created(std::process::id()).unwrap(),
+            stamp: None,
         };
         fs::write(sup.state_path(&s.name), serde_json::to_string(&s).unwrap()).unwrap();
     }
@@ -1440,7 +1536,10 @@ mod tests {
         assert!(!taken(&b), "a is not running");
         worker(d.path(), "x.test", true);
         assert!(taken(&b) && !taken(&a));
-        let shouting = a.to_string_lossy().to_uppercase();
+        let mut shouting = a.to_string_lossy().into_owned();
+        if cfg!(windows) {
+            shouting = shouting.to_uppercase();
+        }
         assert!(!taken(Path::new(&shouting)));
         fs::remove_dir_all(&a).unwrap();
         assert!(!taken(&b), "a was moved or deleted");
@@ -1452,5 +1551,101 @@ mod tests {
         let p = free_ports(2, &claimed).unwrap();
         assert!(p.iter().all(|x| !claimed.contains(x)));
         assert_eq!(p.len(), 2);
+    }
+
+    #[test]
+    fn unlink_leaves_the_entry_another_running_project_uses() {
+        let linked = || vec!["x.test".to_string(), "y.test".to_string()];
+        let mine = || Some("x.test".to_string());
+        assert_eq!(domains_to_unlink(mine(), false, linked()), ["x.test"]);
+        assert!(domains_to_unlink(mine(), true, linked()).is_empty());
+        assert_eq!(domains_to_unlink(None, false, linked()), linked());
+    }
+
+    #[test]
+    fn php_workers_leave_the_xdebug_port_alone() {
+        let claimed: HashSet<u16> = [9000, 9001, 9002].into();
+        let p = pick_ports(3, &claimed, |_| false).unwrap();
+        assert!(!p.contains(&9003), "{p:?}");
+    }
+
+    fn project_in(root: &Path, name: &str, toml: &str, env: &str) -> (config::Project, PathBuf) {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(config::FILE_NAME), toml).unwrap();
+        fs::write(dir.join(".env"), env).unwrap();
+        (config::load(&dir.join(config::FILE_NAME)).unwrap(), dir)
+    }
+
+    const SHOP_ENV: &str =
+        "DB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=shop\n";
+
+    #[test]
+    fn a_copy_whose_env_still_names_the_original_database_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let toml =
+            |n: &str| format!("name = '{n}'\ndomain = '{n}.test'\n[db]\nengine = 'mariadb'\n");
+        let (_, a) = project_in(d.path(), "shop", &toml("shop"), SHOP_ENV);
+        crate::projects::claim_database(d.path(), "mariadb", "shop", &a).unwrap();
+        let (copy, b) = project_in(d.path(), "shop2", &toml("shop2"), SHOP_ENV);
+        let why = check_claims(d.path(), &copy, &b).unwrap_err().to_string();
+        assert!(why.contains(".env"), "{why}");
+        // Without `[db]` the app reaches the same server.
+        let (bare, c) = project_in(d.path(), "c", "name = 'c'\ndomain = 'c.test'\n", SHOP_ENV);
+        assert!(check_claims(d.path(), &bare, &c).is_err());
+        // A database on another server is none of LitEnv's business.
+        let away = SHOP_ENV.replace("127.0.0.1", "db.example.com");
+        let (other, e) = project_in(d.path(), "e", &toml("e"), &away);
+        check_claims(d.path(), &other, &e).unwrap();
+    }
+
+    #[test]
+    fn a_renamed_project_keeps_the_database_its_env_names() {
+        let d = tempfile::tempdir().unwrap();
+        let toml = "name = 'renamed'\ndomain = 'a.test'\n[db]\nengine = 'mariadb'\n";
+        let (_, a) = project_in(d.path(), "a", toml, SHOP_ENV);
+        crate::projects::claim_database(d.path(), "mariadb", "shop", &a).unwrap();
+        let toml = "name = 'shop'\ndomain = 'b.test'\n[db]\nengine = 'mariadb'\n";
+        let (b_project, b) = project_in(d.path(), "b", toml, "");
+        assert!(check_claims(d.path(), &b_project, &b).is_err());
+    }
+
+    #[test]
+    fn a_wordpress_copy_is_refused_too() {
+        let d = tempfile::tempdir().unwrap();
+        let toml = |n: &str| format!("name = '{n}'\ndomain = '{n}.test'\n");
+        let (_, a) = project_in(d.path(), "blog", &toml("blog"), "");
+        crate::projects::claim_database(d.path(), "mariadb", "blog", &a).unwrap();
+        let (copy, b) = project_in(d.path(), "blog2", &toml("blog2"), "");
+        fs::write(
+            b.join("wp-config.php"),
+            "<?php\ndefine( 'DB_NAME', 'blog' );\ndefine( 'DB_HOST', '127.0.0.1' );\n",
+        )
+        .unwrap();
+        assert!(check_claims(d.path(), &copy, &b).is_err());
+    }
+
+    #[test]
+    fn down_leaves_the_site_of_another_folder_alone_when_its_php_is_dead() {
+        let d = tempfile::tempdir().unwrap();
+        let sites = webconf::nginx_prefix(d.path()).join("sites");
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        for p in [&a, &b] {
+            fs::create_dir_all(p).unwrap();
+            fs::write(p.join(config::FILE_NAME), "name='x'\ndomain='x.test'\n").unwrap();
+        }
+        vhost(&sites, "x.test", &a);
+        worker(d.path(), "x.test", false);
+        assert!(foreign_site(d.path(), "x.test", &b).unwrap());
+        assert!(!foreign_site(d.path(), "x.test", &a).unwrap());
+        // Its folder was moved: the site is nobody else's.
+        fs::remove_dir_all(&a).unwrap();
+        assert!(!foreign_site(d.path(), "x.test", &b).unwrap());
+    }
+
+    #[test]
+    fn the_refusal_does_not_advise_what_does_not_help() {
+        let text = taken_message("x.test", Path::new("a"));
+        assert!(!text.contains("or run `litenv down`"), "{text}");
     }
 }

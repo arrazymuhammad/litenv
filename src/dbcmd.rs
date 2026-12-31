@@ -361,6 +361,28 @@ fn is_own_database(name: &str, project: Option<&config::Project>) -> bool {
     project.is_some_and(|p| name_for_project(&p.name) == name)
 }
 
+/// The project's own database must not be one that another project works with. A database asked for by
+/// another name is the person's own choice.
+fn guard_own(
+    engine: Engine,
+    name: &str,
+    project: Option<&config::Project>,
+    claim: bool,
+) -> Result<()> {
+    let own = project.is_some_and(|p| name_for_project(&p.name).eq_ignore_ascii_case(name));
+    let Some(file) = config::find_file().filter(|_| own) else {
+        return Ok(());
+    };
+    let dir = file.parent().context("project folder")?;
+    let home = paths::home()?;
+    let _lock = crate::proc::lock(&home)?;
+    crate::projects::check_database_free(&home, engine.name(), name, dir)?;
+    if claim {
+        crate::projects::claim_database(&home, engine.name(), name, dir)?;
+    }
+    Ok(())
+}
+
 /// `<home>/backups/<engine>/<name>-YYYYMMDD-HHMMSS.sql` (UTC).
 fn default_backup(home: &Path, engine: Engine, name: &str, t: OffsetDateTime) -> PathBuf {
     let stamp = format!(
@@ -386,6 +408,7 @@ pub fn run_action(action: Action, engine: Option<&str>, json_out: bool) -> Resul
         Action::Create { name } => {
             let name = target(name, project)?;
             check_name(e, &name)?;
+            guard_own(e, &name, project, true)?;
             let created = db.create(&name)?;
             let env_written = match config::find_file() {
                 Some(file)
@@ -413,6 +436,7 @@ pub fn run_action(action: Action, engine: Option<&str>, json_out: bool) -> Resul
         }
         Action::Drop { name, yes } => {
             check_name(e, &name)?;
+            guard_own(e, &name, project, false)?;
             if !yes && db.exists(&name)? {
                 coded!(
                     NEEDS_CONFIRMATION,
@@ -448,6 +472,7 @@ pub fn run_action(action: Action, engine: Option<&str>, json_out: bool) -> Resul
             if !file.is_file() {
                 bail!("no such file: {}", file.display());
             }
+            guard_own(e, &name, project, true)?;
             let created = db.create(&name)?;
             if !created && !yes && db.table_count(&name)? > 0 {
                 coded!(

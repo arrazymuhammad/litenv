@@ -100,6 +100,14 @@ fn entries(projects: &[Value]) -> Vec<Entry> {
     all
 }
 
+/// Ends the tray icon, which keeps the program file in use. False when there was none.
+pub fn close() -> bool {
+    #[cfg(windows)]
+    return win::close();
+    #[cfg(not(windows))]
+    false
+}
+
 pub fn run(stop: bool, foreground: bool, json_out: bool) -> Result<()> {
     #[cfg(not(windows))]
     {
@@ -197,7 +205,7 @@ mod win {
     /// Starts the icon as a process of its own, so the terminal is free again.
     pub fn spawn() -> Result<()> {
         crate::proc::keep_std_handles_private();
-        let mut child = Command::new(std::env::current_exe()?)
+        let mut child = Command::new(crate::paths::this_exe()?)
             .args(["tray", "--foreground"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -441,7 +449,7 @@ mod win {
     /// starting a site takes seconds and the menu must keep working.
     fn command(args: &'static [&'static str], dir: Option<String>) {
         std::thread::spawn(move || {
-            let Ok(exe) = std::env::current_exe() else {
+            let Ok(exe) = crate::paths::this_exe() else {
                 return;
             };
             let mut c = Command::new(exe);
@@ -467,7 +475,7 @@ mod win {
     /// `litenv ui` starts the dashboard if it is not running and says where it is. It stays on when
     /// this icon is closed.
     fn dashboard() -> Result<String> {
-        let out = Command::new(std::env::current_exe()?)
+        let out = Command::new(crate::paths::this_exe()?)
             .args(["ui", "--no-open", "--json"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()?;
