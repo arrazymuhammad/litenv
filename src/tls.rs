@@ -9,9 +9,9 @@ use crate::system_tools::sudo;
 use crate::webconf;
 use anyhow::{Context, Result, bail};
 use rcgen::{
-    BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, GeneralSubtree, IsCa,
-    Issuer, KeyPair, KeyUsagePurpose, NameConstraints, PKCS_ECDSA_P256_SHA256, PublicKeyData,
-    date_time_ymd,
+    BasicConstraints, CertificateParams, CidrSubnet, DnType, ExtendedKeyUsagePurpose,
+    GeneralSubtree, IsCa, Issuer, KeyPair, KeyUsagePurpose, NameConstraints,
+    PKCS_ECDSA_P256_SHA256, PublicKeyData, date_time_ymd,
 };
 use sha2::Digest;
 use std::fs;
@@ -51,10 +51,16 @@ fn ca_params(name: &str) -> CertificateParams {
     p.distinguished_name.push(DnType::CommonName, name);
     p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
     p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    // Critical in rcgen. No excluded list: Chromium rejects an empty one.
+    // Constraints on DNS names say nothing about other uses of the key: a certificate under this CA may
+    // only be a server's, and never one for an IP address.
+    p.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    // Critical in rcgen. Chromium rejects an empty excluded list, so both lists hold something.
     p.name_constraints = Some(NameConstraints {
         permitted_subtrees: vec![GeneralSubtree::DnsName("test".into())],
-        excluded_subtrees: vec![],
+        excluded_subtrees: vec![
+            GeneralSubtree::IpAddress(CidrSubnet::from_v4_prefix([0; 4], 0)),
+            GeneralSubtree::IpAddress(CidrSubnet::from_v6_prefix([0; 16], 0)),
+        ],
     });
     p.not_before = OffsetDateTime::now_utc() - Duration::days(1);
     p.not_after = date_time_ymd(p.not_before.year() + 10, 1, 1);
@@ -496,6 +502,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_ca_cannot_vouch_for_addresses_or_programs() {
+        let p = ca_params("x");
+        let excluded = p.name_constraints.unwrap().excluded_subtrees;
+        let addresses = |s: &GeneralSubtree| matches!(s, GeneralSubtree::IpAddress(_));
+        assert_eq!(excluded.iter().filter(|s| addresses(s)).count(), 2);
+        assert_eq!(p.extended_key_usages, [ExtendedKeyUsagePurpose::ServerAuth]);
+    }
+
+    #[test]
     fn ca_is_limited_to_dot_test() {
         let p = ca_params("x");
         let nc = p.name_constraints.unwrap();
@@ -503,7 +518,13 @@ mod tests {
             nc.permitted_subtrees.as_slice(),
             [GeneralSubtree::DnsName(d)] if d == "test"
         ));
-        assert!(nc.excluded_subtrees.is_empty());
+        // never present-but-empty (Chromium rejects that), and no names excluded
+        assert_eq!(nc.excluded_subtrees.len(), 2);
+        assert!(
+            nc.excluded_subtrees
+                .iter()
+                .all(|s| matches!(s, GeneralSubtree::IpAddress(_)))
+        );
         assert!(matches!(
             p.is_ca,
             IsCa::Ca(BasicConstraints::Constrained(0))
