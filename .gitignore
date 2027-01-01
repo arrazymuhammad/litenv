@@ -1,3 +1,4 @@
 /target
 /dist
 *.mp4
+!site/media/*.mp4
