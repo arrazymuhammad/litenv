@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LitEnv: lingkungan dev lokal untuk Windows dan Linux, PHP yang tepat di tiap folder</title>
+<meta name="description" content="Lingkungan development lokal yang kecil untuk Windows dan Linux. Site PHP di domain .test dengan HTTPS, database, Node, Go dan Python. Alternatif Laragon, ditulis dengan Rust.">
+<meta property="og:title" content="LitEnv: PHP yang tepat di tiap folder">
+<meta property="og:description" content="Lingkungan development lokal yang kecil untuk Windows dan Linux. Alternatif Laragon, ditulis dengan Rust.">
+<meta property="og:image" content="https://arrazymuhammad.github.io/litenv/media/poster-id.jpg">
+<link rel="icon" href="../media/logo.svg">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header><div class="wrap">
+  <a class="brand" href="./"><img src="../media/logo.svg" alt="">LitEnv</a>
+  <nav>
+    <a href="#install">Instalasi</a>
+    <a href="#features">Fitur</a>
+    <a href="https://github.com/arrazymuhammad/litenv/blob/main/docs/PANDUAN.md">Panduan</a>
+    <a href="https://github.com/arrazymuhammad/litenv">GitHub</a>
+    <a href="../" lang="en" hreflang="en">English</a>
+  </nav>
+</div></header>
+<main>
+<section><div class="wrap hero">
+  <div>
+    <h1>Pindah folder, PHP ikut pindah.</h1>
+    <p class="lead">LitEnv adalah lingkungan development lokal yang kecil untuk Windows dan Linux. Site PHP di domain <code>.test</code> dengan HTTPS, database, Node, Go dan Python, cukup satu perintah.</p>
+    <div class="cta">
+      <a class="btn primary" href="#install">Pasang LitEnv</a>
+      <a class="btn" href="https://github.com/arrazymuhammad/litenv/releases/latest">Unduh v0.1.0</a>
+    </div>
+  </div>
+  <div>
+    <div class="demo">
+      <div class="folders" role="group" aria-label="Pilih folder project">
+        <button aria-pressed="true" data-dir="old-shop" data-version="8.2.37"><span class="knob"></span>old-shop<span class="want">php 8.2</span></button>
+        <button aria-pressed="false" data-dir="new-shop" data-version="8.4.29"><span class="knob"></span>new-shop<span class="want">php 8.4</span></button>
+        <button aria-pressed="false" data-dir="legacy" data-missing="7.9"><span class="knob"></span>legacy<span class="want">php 7.9</span></button>
+      </div>
+      <pre class="term" aria-live="polite"><span class="ps">PS C:\code\old-shop&gt; </span>php -v
+<span class="ver">PHP 8.2.37</span>(cli) (NTS) · Copyright (c) The PHP Group</pre>
+    </div>
+    <p class="note">Klik salah satu folder. Tiap folder punya <code>litenv.toml</code> yang menyebut versi PHP-nya, tanpa perlu diaktifkan. Bagian ini khusus Windows.</p>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Lihat jalannya</h2>
+  <video controls preload="none" poster="../media/poster-id.jpg" width="1280" height="720">
+    <source src="../media/litenv-id.mp4" type="video/mp4">
+  </video>
+</div></section>
+
+<section id="install"><div class="wrap">
+  <h2>Instalasi</h2>
+  <p>Dipasang untuk akun kamu sendiri. <code>litenv self-update</code> mengambil rilis yang lebih baru.</p>
+  <div class="tabs" role="tablist">
+    <button role="tab" aria-selected="true" data-tab="windows">Windows</button>
+    <button role="tab" aria-selected="false" data-tab="linux">Debian / Ubuntu</button>
+  </div>
+  <div data-os="windows">
+    <div class="cmd"><pre>irm https://raw.githubusercontent.com/arrazymuhammad/litenv/main/scripts/get.ps1 | iex</pre><button class="copy" data-done="Tersalin">Salin</button></div>
+    <p class="note">PowerShell, Windows 10 atau 11, tanpa hak administrator. PHP butuh <a href="https://aka.ms/vc14/vc_redist.x64.exe">Visual C++ runtime (x64)</a> terbaru. File exe belum ditandatangani, jadi Windows bisa memberi peringatan. Kalau sudah ada PHP lain (Laragon, XAMPP), PHP itu tetap didahulukan sampai kamu menjalankan <code>litenv path enable</code>.</p>
+  </div>
+  <div data-os="linux" hidden>
+    <div class="cmd"><pre>curl -fsSL https://raw.githubusercontent.com/arrazymuhammad/litenv/main/scripts/get.sh | sh</pre><button class="copy" data-done="Tersalin">Salin</button></div>
+    <p class="note">PHP, nginx dan database berasal dari <code>apt</code>. Pasang dulu dan izinkan port 80 dan 443: <a href="https://github.com/arrazymuhammad/litenv/blob/main/README.id.md#linux">langkahnya ada di README</a>.</p>
+  </div>
+  <h3>Lalu, di folder project</h3>
+  <div class="cmd"><pre>litenv init
+litenv trust
+litenv up</pre><button class="copy" data-done="Tersalin">Salin</button></div>
+  <p class="note"><code>init</code> menulis <code>litenv.toml</code>, <code>trust</code> cukup sekali, dan <code>up</code> pertama mengunduh PHP dan nginx (sekitar 40 MB).</p>
+</div></section>
+
+<section><div class="wrap split">
+  <div>
+    <h2>Satu file menjelaskan project</h2>
+    <p>Commit <code>litenv.toml</code> bersama kodenya. Siapa pun yang meng-clone mendapat PHP, database dan service yang sama lewat <code>litenv up</code>.</p>
+    <p>Service tetap jalan setelah terminal ditutup. Worker PHP, app dan proses latar dinyalakan lagi kalau mati.</p>
+  </div>
+  <div class="toml">
+    <div>name = "shop"</div>
+    <div>domain = "shop.test"<span>● https</span></div>
+    <div>root = "public"</div>
+    <div class="head">[php]</div>
+    <div>version = "8.4"<span>● running</span></div>
+    <div class="head">[db]</div>
+    <div>engine = "mariadb"<span>● 3306</span></div>
+    <div class="head">[processes]</div>
+    <div>queue = "php artisan queue:work"<span>● running</span></div>
+    <div class="head">[services]</div>
+    <div>mailpit = true<span>● 8025</span></div>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Terminal, browser, atau dua-duanya</h2>
+  <p><code>litenv ui</code> membuka dashboard di browser. <code>litenv tui</code> tetap di terminal.</p>
+  <div class="shots">
+    <img src="../media/dashboard.png" alt="Dashboard LitEnv: daftar project bersaklar di kiri, litenv.toml satu project di kanan beserta status tiap baris" width="1280" height="760" loading="lazy">
+    <img src="../media/tui.png" alt="litenv tui: daftar project, detail project dan log queue worker" loading="lazy">
+  </div>
+</div></section>
+
+<section id="features"><div class="wrap">
+  <h2>Yang kamu dapat</h2>
+  <div class="features">
+    <div><h3>HTTPS per project</h3><p><code>https://myapp.test</code>, dengan certificate authority lokal yang cukup dipercaya sekali.</p></div>
+    <div><h3>PHP per project</h3><p>8.4 dan 8.2 jalan bersamaan, di browser dan di terminal.</p></div>
+    <div><h3>nginx atau Apache</h3><p>Dua jenis project jalan berdampingan di port 80 dan 443. Apache khusus Windows.</p></div>
+    <div><h3>Database dan service</h3><p>MariaDB, MySQL, PostgreSQL, Redis, Meilisearch dan Mailpit.</p></div>
+    <div><h3>App dengan server sendiri</h3><p>Go, Node, Vite dan Python mendapat domain yang sama, termasuk WebSocket.</p></div>
+    <div><h3>Link publik</h3><p><code>litenv share</code> membuka alamat Cloudflare sementara untuk site kamu.</p></div>
+    <div><h3>Unduh saat dibutuhkan</h3><p>Di Windows, <code>litenv up</code> mengunduh yang diminta project dan memeriksa SHA-256-nya.</p></div>
+    <div><h3>Siap untuk AI agent</h3><p>Skill, server MCP, dan keluaran <code>--json</code> dengan kode error yang stabil.</p></div>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Pindah dari Laragon?</h2>
+  <p><code>litenv import laragon</code> membaca folder Laragon dan menampilkan rencananya. Tambahkan <code>--apply</code> untuk menulis file <code>litenv.toml</code>.</p>
+  <div class="scroll"><table>
+    <tr><th></th><th>LitEnv</th><th>Laragon</th></tr>
+    <tr><td>Antarmuka</td><td>command line, halaman web lokal, ikon tray, JSON, MCP</td><td>window dan tray</td></tr>
+    <tr><td>Konfigurasi project</td><td><code>litenv.toml</code> di repo</td><td>setelan app dan vhost hasil generate</td></tr>
+    <tr><td><code>php</code> di terminal</td><td>versi sesuai folder tempat kamu berada</td><td>versi yang dipilih di app</td></tr>
+    <tr><td>Service</td><td>tetap jalan setelah terminal ditutup</td><td>jalan selama app jalan</td></tr>
+    <tr><td>Web server</td><td>nginx atau Apache, dua-duanya sekaligus</td><td>Apache atau nginx</td></tr>
+  </table></div>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Yang perlu diketahui</h2>
+  <ul>
+    <li>Windows dan Linux turunan Debian. Tidak ada macOS.</li>
+    <li>Di Linux tidak ada ikon tray, Apache, MySQL, dan <code>php</code>/<code>composer</code> global.</li>
+    <li>Khusus development lokal: akun database tanpa password.</li>
+    <li>Ini versi 0.1.0, rilis pertama.</li>
+  </ul>
+  <p><a href="https://github.com/arrazymuhammad/litenv/blob/main/README.id.md#keterbatasan">Semua keterbatasan</a></p>
+</div></section>
+</main>
+<footer><div class="wrap">Lisensi MIT · Dibuat oleh Ar-Razy Muhammad · <a href="https://github.com/arrazymuhammad/litenv">Kode di GitHub</a></div></footer>
+<script src="../app.js"></script>
+</body>
+</html>

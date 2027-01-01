@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LitEnv: local development for Windows and Linux, with the right PHP in every folder</title>
+<meta name="description" content="A small local development environment for Windows and Linux. PHP sites on .test domains with HTTPS, databases, Node, Go and Python. A Laragon alternative written in Rust.">
+<meta property="og:title" content="LitEnv: the right PHP in every folder">
+<meta property="og:description" content="A small local development environment for Windows and Linux. A Laragon alternative written in Rust.">
+<meta property="og:image" content="https://arrazymuhammad.github.io/litenv/media/poster-en.jpg">
+<link rel="icon" href="media/logo.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="wrap">
+  <a class="brand" href="./"><img src="media/logo.svg" alt="">LitEnv</a>
+  <nav>
+    <a href="#install">Install</a>
+    <a href="#features">Features</a>
+    <a href="https://github.com/arrazymuhammad/litenv/blob/main/docs/GUIDE.md">Guide</a>
+    <a href="https://github.com/arrazymuhammad/litenv">GitHub</a>
+    <a href="id/" lang="id" hreflang="id">Bahasa Indonesia</a>
+  </nav>
+</div></header>
+<main>
+<section><div class="wrap hero">
+  <div>
+    <h1>Change folder. PHP changes with it.</h1>
+    <p class="lead">LitEnv is a small local development environment for Windows and Linux. PHP sites on <code>.test</code> domains with HTTPS, databases, Node, Go and Python, from one command.</p>
+    <div class="cta">
+      <a class="btn primary" href="#install">Install LitEnv</a>
+      <a class="btn" href="https://github.com/arrazymuhammad/litenv/releases/latest">Download v0.1.0</a>
+    </div>
+  </div>
+  <div>
+    <div class="demo">
+      <div class="folders" role="group" aria-label="Pick a project folder">
+        <button aria-pressed="true" data-dir="old-shop" data-version="8.2.37"><span class="knob"></span>old-shop<span class="want">php 8.2</span></button>
+        <button aria-pressed="false" data-dir="new-shop" data-version="8.4.29"><span class="knob"></span>new-shop<span class="want">php 8.4</span></button>
+        <button aria-pressed="false" data-dir="legacy" data-missing="7.9"><span class="knob"></span>legacy<span class="want">php 7.9</span></button>
+      </div>
+      <pre class="term" aria-live="polite"><span class="ps">PS C:\code\old-shop&gt; </span>php -v
+<span class="ver">PHP 8.2.37</span>(cli) (NTS) · Copyright (c) The PHP Group</pre>
+    </div>
+    <p class="note">Click a folder. Each one has a <code>litenv.toml</code> naming its PHP, with nothing to activate. This part is Windows only.</p>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <h2>See it run</h2>
+  <video controls preload="none" poster="media/poster-en.jpg" width="1280" height="720">
+    <source src="media/litenv-en.mp4" type="video/mp4">
+  </video>
+</div></section>
+
+<section id="install"><div class="wrap">
+  <h2>Install</h2>
+  <p>Installs for your user. <code>litenv self-update</code> gets newer releases.</p>
+  <div class="tabs" role="tablist">
+    <button role="tab" aria-selected="true" data-tab="windows">Windows</button>
+    <button role="tab" aria-selected="false" data-tab="linux">Debian / Ubuntu</button>
+  </div>
+  <div data-os="windows">
+    <div class="cmd"><pre>irm https://raw.githubusercontent.com/arrazymuhammad/litenv/main/scripts/get.ps1 | iex</pre><button class="copy" data-done="Copied">Copy</button></div>
+    <p class="note">PowerShell, Windows 10 or 11, no administrator rights. PHP needs the latest <a href="https://aka.ms/vc14/vc_redist.x64.exe">Visual C++ runtime (x64)</a>. The exe is not code-signed, so Windows may warn about it. If you already have another PHP (Laragon, XAMPP), it stays first until you run <code>litenv path enable</code>.</p>
+  </div>
+  <div data-os="linux" hidden>
+    <div class="cmd"><pre>curl -fsSL https://raw.githubusercontent.com/arrazymuhammad/litenv/main/scripts/get.sh | sh</pre><button class="copy" data-done="Copied">Copy</button></div>
+    <p class="note">PHP, nginx and the databases come from <code>apt</code>. Install those first and allow ports 80 and 443: <a href="https://github.com/arrazymuhammad/litenv#linux">the steps are in the README</a>.</p>
+  </div>
+  <h3>Then, in your project folder</h3>
+  <div class="cmd"><pre>litenv init
+litenv trust
+litenv up</pre><button class="copy" data-done="Copied">Copy</button></div>
+  <p class="note"><code>init</code> writes <code>litenv.toml</code>, <code>trust</code> is needed once, and the first <code>up</code> downloads PHP and nginx (about 40 MB).</p>
+</div></section>
+
+<section><div class="wrap split">
+  <div>
+    <h2>One file describes the project</h2>
+    <p>Commit <code>litenv.toml</code> with your code. Whoever clones it gets the same PHP, database and services with <code>litenv up</code>.</p>
+    <p>Services keep running after you close the terminal. PHP workers, your app and your background processes are restarted if they crash.</p>
+  </div>
+  <div class="toml">
+    <div>name = "shop"</div>
+    <div>domain = "shop.test"<span>● https</span></div>
+    <div>root = "public"</div>
+    <div class="head">[php]</div>
+    <div>version = "8.4"<span>● running</span></div>
+    <div class="head">[db]</div>
+    <div>engine = "mariadb"<span>● 3306</span></div>
+    <div class="head">[processes]</div>
+    <div>queue = "php artisan queue:work"<span>● running</span></div>
+    <div class="head">[services]</div>
+    <div>mailpit = true<span>● 8025</span></div>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Terminal, browser, or both</h2>
+  <p><code>litenv ui</code> opens the dashboard in your browser. <code>litenv tui</code> stays in the terminal.</p>
+  <div class="shots">
+    <img src="media/dashboard.png" alt="The LitEnv dashboard: projects with switches on the left, one project's litenv.toml on the right with the state of each line" width="1280" height="760" loading="lazy">
+    <img src="media/tui.png" alt="litenv tui: the project list, project details and the queue worker log" loading="lazy">
+  </div>
+</div></section>
+
+<section id="features"><div class="wrap">
+  <h2>What you get</h2>
+  <div class="features">
+    <div><h3>HTTPS per project</h3><p><code>https://myapp.test</code>, with a local certificate authority you trust once.</p></div>
+    <div><h3>PHP per project</h3><p>8.4 and 8.2 running at the same time, in the browser and in your terminal.</p></div>
+    <div><h3>nginx or Apache</h3><p>Both kinds of project side by side on ports 80 and 443. Apache is Windows only.</p></div>
+    <div><h3>Databases and services</h3><p>MariaDB, MySQL, PostgreSQL, Redis, Meilisearch and Mailpit.</p></div>
+    <div><h3>Apps with their own server</h3><p>Go, Node, Vite and Python get the same domain, WebSockets included.</p></div>
+    <div><h3>A public link</h3><p><code>litenv share</code> opens a temporary Cloudflare address for your site.</p></div>
+    <div><h3>Downloads on demand</h3><p>On Windows, <code>litenv up</code> fetches what the project asks for and checks its SHA-256.</p></div>
+    <div><h3>Ready for AI agents</h3><p>A skill, an MCP server and <code>--json</code> output with stable error codes.</p></div>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Coming from Laragon?</h2>
+  <p><code>litenv import laragon</code> reads your Laragon folder and shows the plan. Add <code>--apply</code> to write the <code>litenv.toml</code> files.</p>
+  <div class="scroll"><table>
+    <tr><th></th><th>LitEnv</th><th>Laragon</th></tr>
+    <tr><td>Interface</td><td>command line, local web page, tray icon, JSON, MCP</td><td>window and tray</td></tr>
+    <tr><td>Project config</td><td><code>litenv.toml</code> in the repo</td><td>app settings and generated vhosts</td></tr>
+    <tr><td><code>php</code> in the terminal</td><td>the version of the folder you are in</td><td>the version selected in the app</td></tr>
+    <tr><td>Services</td><td>keep running after the terminal closes</td><td>run while the app does</td></tr>
+    <tr><td>Web server</td><td>nginx or Apache, both at once</td><td>Apache or nginx</td></tr>
+  </table></div>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Know before you install</h2>
+  <ul>
+    <li>Windows and Debian-based Linux. No macOS.</li>
+    <li>On Linux there is no tray icon, Apache, MySQL or global <code>php</code> and <code>composer</code>.</li>
+    <li>For local development: database accounts have no password.</li>
+    <li>This is version 0.1.0, the first release.</li>
+  </ul>
+  <p><a href="https://github.com/arrazymuhammad/litenv#limitations">All limitations</a></p>
+</div></section>
+</main>
+<footer><div class="wrap">MIT License · Made by Ar-Razy Muhammad · <a href="https://github.com/arrazymuhammad/litenv">Source on GitHub</a></div></footer>
+<script src="app.js"></script>
+</body>
+</html>
