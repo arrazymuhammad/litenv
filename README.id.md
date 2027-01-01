@@ -235,10 +235,12 @@ litenv mcp --install claude-code    # atau cursor, vscode
   `php` dan `composer` global (pakai `litenv run php`).
 - Untuk development lokal: akun database tidak pakai password.
 - Tidak ada wildcard subdomain, karena file hosts tidak mendukungnya.
-- Tidak ada Caddy. Redis-nya build komunitas, dan PHP di sini tidak punya ekstensi `redis` (pakai Predis).
+- Redis-nya build komunitas, dan PHP di sini tidak punya ekstensi `redis` (pakai Predis).
 - Yang dinyalakan lagi setelah crash hanya worker PHP, aplikasimu, dan `[processes]`. Sisanya dinyalakan
   oleh `litenv up`.
-- Trust HTTPS belum dites di Firefox.
+- Di Linux, `litenv trust` belum menjangkau Firefox versi baru, yang menyimpan profilnya di
+  `~/.config/mozilla/firefox`. Impor sendiri `~/.litenv/ca/ca.crt` lewat Settings, "View Certificates",
+  Authorities.
 - PostgreSQL tidak bisa membuat folder datanya kalau path folder user mengandung huruf di luar ASCII
   biasa (`C:\Users\José`). Untuk kasus itu set `LITENV_HOME` ke folder seperti `D:\litenv`.
 

@@ -197,6 +197,8 @@ Pertama kali sekalian download Apache, sekitar 15 MB.
 
 Untuk project baru: `litenv init --server apache`.
 
+PHP di sini jalan lewat `php-cgi`, bukan `mod_php`, jadi baris `php_value` dan `php_flag` di `.htaccess` membuat Apache membalas error 500. Hapus barisnya, atau bungkus dengan `<IfModule mod_php.c>`, lalu taruh setelannya di `[php] ini` pada `litenv.toml`, atau di file `.user.ini` di folder web.
+
 Project Apache dan nginx bisa nyala bersamaan, dan alamatnya tetap tanpa nomor port (`https://tokoku.test`). nginx yang memegang port 80 dan 443, lalu meneruskan domain project Apache ke Apache. Balik ke nginx: hapus baris `server`, lalu `litenv restart`.
 
 ## 8. Pindahan dari Laragon

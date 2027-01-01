@@ -113,6 +113,10 @@ ports of its own on 127.0.0.1, so no URL carries a port. After adding or removin
 [Apache Lounge](https://www.apachelounge.com/), since the Apache project publishes none for Windows.
 Apache support is new in this release.
 
+PHP runs through `php-cgi`, not as `mod_php`, so `php_value` and `php_flag` lines in `.htaccess` make Apache
+answer with error 500. Remove them, or wrap them in `<IfModule mod_php.c>`, and put the settings in
+`[php] ini` in `litenv.toml`, or in a `.user.ini` file in the web folder.
+
 ## Node, Go and other apps
 
 A program with its own web server gets the same `.test` domain and HTTPS:

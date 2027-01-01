@@ -226,9 +226,11 @@ litenv mcp --install claude-code    # or cursor, vscode
   `php` and `composer` (use `litenv run php`).
 - For local development: database accounts have no password.
 - No wildcard subdomains, because the hosts file has no wildcards.
-- No Caddy. Redis is a community build, and PHP has no `redis` extension here (use Predis).
+- Redis is a community build, and PHP has no `redis` extension here (use Predis).
 - Only PHP workers, your app and your `[processes]` are restarted after a crash. `litenv up` starts the rest.
-- HTTPS trust is untested in Firefox.
+- On Linux, `litenv trust` does not reach newer Firefox versions, which keep their profile in
+  `~/.config/mozilla/firefox`. Import `~/.litenv/ca/ca.crt` yourself, under Settings, "View Certificates",
+  Authorities.
 - PostgreSQL cannot create its data folder when the path to your user folder has letters outside plain
   ASCII (`C:\Users\José`). Set `LITENV_HOME` to a folder such as `D:\litenv` in that case.
 
