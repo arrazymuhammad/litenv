@@ -324,8 +324,25 @@ pub fn init(php: &[String], server: Option<&str>, app: Option<&str>, force: bool
         project.php = None;
         project.root = ".".into();
     }
+    // An app set up for MariaDB or PostgreSQL needs that server started with the site.
+    if let Some(engine) = crate::dotenv::connection(&cwd) {
+        let only_mysql = engine == crate::db::Engine::Mariadb
+            && crate::install::installed_newest("mariadb", None)?.is_none()
+            && crate::install::installed_newest("mysql", None)?.is_some();
+        project.db = Some(DbCfg {
+            engine: if only_mysql { "mysql" } else { engine.name() }.into(),
+            version: None,
+            write_env: false,
+        });
+    }
     write_new(&target, &project)?;
     crate::projects::remember(&paths::home()?, &cwd)?;
+    if let Some(db) = &project.db {
+        println!(
+            "database: {}, as .env says; `up` starts it and `litenv db create` makes the database",
+            db.engine
+        );
+    }
     if let Some(command) = app {
         println!(
             "created {}\n  http://{} goes to `{command}`, which has to listen on the port in PORT (or write {{port}} in the command)\nnext: `litenv up`",

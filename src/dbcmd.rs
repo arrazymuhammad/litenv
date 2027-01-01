@@ -14,8 +14,13 @@ use time::OffsetDateTime;
 
 #[derive(clap::Subcommand)]
 pub enum Action {
-    /// Create a database (default name: the project's)
-    Create { name: Option<String> },
+    /// Create a database (default name: the project's); adds `[db]` to litenv.toml if it has none
+    Create {
+        name: Option<String>,
+        /// Also write the connection into .env
+        #[arg(long)]
+        write_env: bool,
+    },
     /// Delete a database and everything in it
     Drop {
         name: String,
@@ -314,13 +319,37 @@ fn project() -> Result<Option<config::Project>> {
     config::find_file().map(|p| config::load(&p)).transpose()
 }
 
-/// `--engine`, else the project's `[db] engine`; then make sure that server is up.
+/// The server to use when nothing names one: MariaDB, else the only one installed.
+fn default_engine(installed: &[Engine]) -> Result<Engine> {
+    if installed.contains(&Engine::Mariadb) {
+        return Ok(Engine::Mariadb);
+    }
+    match installed {
+        [one] => Ok(*one),
+        [] => coded!(
+            NOT_INSTALLED,
+            "no database server is installed. Fix: litenv install mariadb"
+        ),
+        _ => bail!("which database server? Pass --engine mysql or --engine postgres"),
+    }
+}
+
+fn installed_engines() -> Result<Vec<Engine>> {
+    let mut found = Vec::new();
+    for e in [Engine::Mariadb, Engine::Mysql, Engine::Postgres] {
+        if crate::install::installed_newest(e.name(), None)?.is_some() {
+            found.push(e);
+        }
+    }
+    Ok(found)
+}
+
+/// `--engine`, else the project's `[db] engine`, else MariaDB; then make sure that server is up.
 fn server(flag: Option<&str>, project: Option<&config::Project>) -> Result<Server> {
     let cfg = project.and_then(|p| p.db.as_ref());
-    let Some(name) = flag.or(cfg.map(|d| d.engine.as_str())) else {
-        bail!(
-            "which database server? Pass --engine mariadb|mysql|postgres, or run `litenv use mariadb <version>` in the project"
-        );
+    let name = match flag.or(cfg.map(|d| d.engine.as_str())) {
+        Some(name) => name,
+        None => default_engine(&installed_engines()?)?.name(),
     };
     let engine = Engine::from_name(name)
         .with_context(|| format!("litenv runs mariadb, mysql and postgres, not '{name}'"))?;
@@ -416,34 +445,64 @@ pub fn run_action(action: Action, engine: Option<&str>, json_out: bool) -> Resul
     let db = server(engine, project)?;
     let e = db.engine();
     let (mut value, human): (Value, String) = match action {
-        Action::Create { name } => {
+        Action::Create { name, write_env } => {
             let name = target(name, project)?;
             check_name(e, &name)?;
             guard_own(e, &name, project, true)?;
             let created = db.create(&name)?;
-            let env_written = match config::find_file() {
-                Some(file)
-                    if project
-                        .and_then(|p| p.db.as_ref())
-                        .is_some_and(|d| d.write_env && d.engine == e.name())
-                        && is_own_database(&name, project) =>
-                {
-                    dotenv::write(file.parent().context("project folder")?, e, &name)?
-                }
-                _ => false,
+            let file = config::find_file();
+            let dir = match &file {
+                Some(file) => file.parent().context("project folder")?.to_path_buf(),
+                None => std::env::current_dir()?,
             };
+            // So that `up` starts this server from now on.
+            let mut config_written = false;
+            if let Some(file) = &file
+                && project.is_some_and(|p| p.db.is_none())
+            {
+                let text = std::fs::read_to_string(file)
+                    .with_context(|| format!("reading {}", file.display()))?;
+                let new = config::set_tool_version(&text, e.name(), None)?;
+                std::fs::write(file, new).with_context(|| format!("writing {}", file.display()))?;
+                config_written = true;
+            }
+            let asked = write_env
+                || (is_own_database(&name, project)
+                    && project
+                        .and_then(|p| p.db.as_ref())
+                        .is_some_and(|d| d.write_env && d.engine == e.name()));
+            let env_written = asked && dotenv::write(&dir, e, &name)?;
             let mut text = if created {
                 format!("created database {name}")
             } else {
                 format!("database {name} already exists")
             };
+            if config_written {
+                text.push_str(&format!(
+                    "\nadded [db] engine = \"{}\" to litenv.toml",
+                    e.name()
+                ));
+            }
+            // The app opens what .env says, whatever was created here.
+            let lines = (!env_written && is_own_database(&name, project))
+                .then(|| dotenv::lines_to_change(&dir, e, &name))
+                .flatten();
             if env_written {
                 text.push_str("\nwrote the connection to .env");
+            } else if write_env {
+                text.push_str("\nthere is no .env here to write to");
+            } else if let Some(lines) = &lines {
+                text.push_str("\n.env does not use it yet. Set these lines, or run `litenv db create --write-env`:");
+                for line in lines {
+                    text.push_str(&format!("\n  {line}"));
+                }
             }
-            (
-                json!({ "database": name, "created": created, "env_written": env_written }),
-                text,
-            )
+            let mut value = json!({ "database": name, "created": created,
+                "env_written": env_written, "config_written": config_written });
+            if let Some(lines) = lines {
+                value["env_lines"] = json!(lines);
+            }
+            (value, text)
         }
         Action::Drop { name, yes } => {
             check_name(e, &name)?;

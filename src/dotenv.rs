@@ -146,6 +146,36 @@ pub fn named(dir: &Path, root: &str) -> Vec<Named> {
     env.into_iter().chain(wp).collect()
 }
 
+/// The server the `.env` in `dir` asks for, when it is one on this PC at its usual port. MySQL and
+/// MariaDB both come back as MariaDB: either serves the other's app.
+pub fn connection(dir: &Path) -> Option<Engine> {
+    let text = fs::read_to_string(dir.join(".env")).ok()?;
+    let get = |key: &str| value(&text, key).unwrap_or_default();
+    let engine = match get("DB_CONNECTION").as_str() {
+        "mysql" | "mariadb" => Engine::Mariadb,
+        "pgsql" => Engine::Postgres,
+        _ => return None,
+    };
+    let port = get("DB_PORT");
+    (local(&get("DB_HOST")) && (port.is_empty() || port == engine.port().to_string()))
+        .then_some(engine)
+}
+
+/// What to put into the `.env` so that the app opens `database`. `None`: it does already, or the file
+/// has no database setting at all.
+pub fn lines_to_change(dir: &Path, engine: Engine, database: &str) -> Option<Vec<String>> {
+    let text = fs::read_to_string(dir.join(".env")).ok()?;
+    value(&text, "DB_CONNECTION")?;
+    let uses_it =
+        from_env(&text).is_some_and(|n| n.engines.contains(&engine) && n.database == database);
+    (!uses_it).then(|| {
+        entries(engine, database)
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect()
+    })
+}
+
 /// Returns false when the project has no `.env`: it is never created from nothing.
 pub fn write(project_dir: &Path, engine: Engine, database: &str) -> Result<bool> {
     let path = project_dir.join(".env");
@@ -172,6 +202,26 @@ mod tests {
         ));
         assert!(new.contains("DB_CONNECTION=pgsql\r\n") && new.contains("DB_DATABASE=shop\r\n"));
         assert_eq!(new.matches("DB_HOST=127").count(), 1);
+    }
+
+    #[test]
+    fn the_env_file_says_which_server_and_what_is_left_to_change() {
+        let d = tempfile::tempdir().unwrap();
+        let env = |text: &str| fs::write(d.path().join(".env"), text).unwrap();
+        env("DB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=3306\n");
+        assert_eq!(connection(d.path()), Some(Engine::Mariadb));
+        env("DB_CONNECTION=pgsql\n");
+        assert_eq!(connection(d.path()), Some(Engine::Postgres));
+        env("DB_CONNECTION=mysql\nDB_HOST=db.example.com\n");
+        assert_eq!(connection(d.path()), None);
+        env("DB_CONNECTION=sqlite\n");
+        assert_eq!(connection(d.path()), None);
+        let lines = lines_to_change(d.path(), Engine::Mariadb, "shop").unwrap();
+        assert!(lines.contains(&"DB_DATABASE=shop".to_string()));
+        env("DB_CONNECTION=mariadb\nDB_DATABASE=shop\n");
+        assert_eq!(lines_to_change(d.path(), Engine::Mariadb, "shop"), None);
+        env("APP_NAME=x\n");
+        assert_eq!(lines_to_change(d.path(), Engine::Mariadb, "shop"), None);
     }
 
     #[test]

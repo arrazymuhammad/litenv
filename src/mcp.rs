@@ -224,7 +224,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "db_create",
-        about: "Create a database; `up` starts the server but creates none. Default name: the project's, with '_' for every other character (my-app: my_app). .env is only written with write_env = true under [db] in litenv.toml (env_written).",
+        about: "Create a database; `up` starts the server but creates none. Default name: the project's, with '_' for every other character (my-app: my_app). Adds [db] to a litenv.toml without it (config_written). .env is only written with write_env = true under [db] (env_written); env_lines lists what .env still needs, change those lines after asking.",
         params: &[DIR, ("name", "string", false, "database name"), ENGINE],
     },
     Tool {
