@@ -49,7 +49,9 @@ dirinya lewat file `litenv.toml` yang bisa ikut di-commit bersama kodenya.
 
 ### Windows
 
-Windows 10 atau 11. Di PowerShell:
+Windows 10 atau 11, dengan
+[Microsoft Visual C++ runtime (x64)](https://aka.ms/vc14/vc_redist.x64.exe) terbaru, yang dibutuhkan PHP.
+Kalau versinya lama, `litenv up` berhenti dengan "php.exe does not run". Di PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/arrazymuhammad/litenv/main/scripts/get.ps1 | iex

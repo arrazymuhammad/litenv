@@ -47,7 +47,9 @@ describes itself in a `litenv.toml` file that you can commit with the code.
 
 ### Windows
 
-Windows 10 or 11. In PowerShell:
+Windows 10 or 11, with the latest
+[Microsoft Visual C++ runtime (x64)](https://aka.ms/vc14/vc_redist.x64.exe), which PHP needs. An older
+one stops `litenv up` with "php.exe does not run". In PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/arrazymuhammad/litenv/main/scripts/get.ps1 | iex
