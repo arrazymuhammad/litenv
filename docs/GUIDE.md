@@ -216,7 +216,8 @@ for it. PHP for Windows ships without the `redis` extension; in Laravel use Pred
 ## Dashboards
 
 `litenv ui` opens a page in your browser, at `http://litenv.localhost:7390`: every project with a switch, and its `litenv.toml` with what
-each line is doing. `litenv tui` is the same inside the terminal, driven with the keyboard. `litenv tray`
+each line is doing. `litenv tui` is the same inside the terminal, driven with the keyboard (`f` opens the
+project folder, `v` opens it in VS Code). `litenv tray`
 puts an icon next to the clock.
 
 ```text

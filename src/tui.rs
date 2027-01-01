@@ -12,7 +12,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Row, Table, TableState, Wrap};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io::IsTerminal;
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -235,6 +238,56 @@ fn outcome(tool: &str, result: &str, failed: bool) -> (String, bool) {
     (format!("running at {}", text(&v, "url")), false)
 }
 
+/// VS Code's own launcher on `path` (PATH). Relative entries are skipped: they would mean whatever
+/// folder the dashboard was started in.
+fn find_code(path: &OsStr) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "code.cmd" } else { "code" };
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|file| file.is_file())
+}
+
+/// `f` shows the project's folder, `v` opens it in VS Code. Says what happened.
+fn open_folder(dir: &str, in_code: bool) -> (String, bool) {
+    if !Path::new(dir).is_dir() {
+        return (format!("{dir} is not there any more"), true);
+    }
+    if !in_code {
+        // With the separator, Windows cannot take `C:\code\app` for an `app.bat` next to it.
+        return if ui::open_browser(&format!("{dir}{MAIN_SEPARATOR}")) {
+            (format!("opened {dir}"), false)
+        } else {
+            (
+                format!("could not open a file manager; the folder is {dir}"),
+                true,
+            )
+        };
+    }
+    let Some(code) = std::env::var_os("PATH").and_then(|p| find_code(&p)) else {
+        return (
+            "VS Code was not found: `code` is not on your PATH".to_string(),
+            true,
+        );
+    };
+    let mut command = Command::new(code);
+    command
+        .arg(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    match command.spawn() {
+        Ok(_) => (format!("opening {dir} in VS Code"), false),
+        Err(e) => (format!("could not start VS Code: {e}"), true),
+    }
+}
+
 fn run_command(path: String, tool: &'static str, back: Sender<Message>) {
     thread::spawn(move || {
         let (said, bad) = match mcp::call(tool, &json!({ "dir": path })) {
@@ -425,8 +478,10 @@ fn draw(frame: &mut Frame, app: &mut App, log_name: &str, log: &str) {
     let said = said.lines().next().unwrap_or("").to_string();
     frame.render_widget(Paragraph::new(Line::styled(said, colour)), status);
     frame.render_widget(
-        Paragraph::new("↑↓ select   s start   x stop   r restart   o open   l next log   q quit")
-            .style(Style::new().fg(DIM)),
+        Paragraph::new(
+            "↑↓ select  s start  x stop  r restart  o open  f folder  v code  l log  q quit",
+        )
+        .style(Style::new().fg(DIM)),
         keys,
     );
 }
@@ -481,6 +536,11 @@ fn serve(
             KeyCode::Char('o') => {
                 if let Some(p) = app.current().filter(|p| is_up(p)) {
                     ui::open_browser(text(p, "url"));
+                }
+            }
+            KeyCode::Char(c @ ('f' | 'v')) => {
+                if let Some(p) = app.current() {
+                    app.message = open_folder(text(p, "path"), c == 'v');
                 }
             }
             KeyCode::Char(c) => {
@@ -569,6 +629,18 @@ mod tests {
     fn the_log_shown_first_is_the_one_that_stopped() {
         let (names, at) = logs_of(&project("bad", "partial", false));
         assert_eq!(names[at], "app-bad.test");
+    }
+
+    #[test]
+    fn vs_code_is_only_taken_from_an_absolute_path_entry() {
+        let d = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) { "code.cmd" } else { "code" };
+        std::fs::write(d.path().join(name), "").unwrap();
+        let path = std::env::join_paths([Path::new("."), d.path()]).unwrap();
+        assert_eq!(find_code(&path), Some(d.path().join(name)));
+        assert_eq!(find_code(OsStr::new(".")), None);
+        let (said, bad) = open_folder(&d.path().join("gone").to_string_lossy(), true);
+        assert!(bad && said.contains("not there"), "{said}");
     }
 
     #[test]
