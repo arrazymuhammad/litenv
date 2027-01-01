@@ -490,7 +490,10 @@ mod windows {
                 );
             }
         }
-        if !matches!(action, Action::Status | Action::Enable { refresh: true, .. }) {
+        if !matches!(
+            action,
+            Action::Status | Action::Enable { refresh: true, .. }
+        ) {
             println!(
                 "open a new terminal for this to take effect (restart VS Code for its terminals)"
             );
