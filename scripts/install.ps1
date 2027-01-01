@@ -67,3 +67,8 @@ Remove-Item $old -Force -ErrorAction SilentlyContinue
 "Installed $exe"
 if (-not $NoSkill) { & $exe skill install }
 if (-not $NoPath) { Set-LitEnvPath $true }
+# PHP 8.4 for Windows is built with Visual C++ 14.44; an older runtime stops `litenv up` later.
+$dll = Get-Item (Join-Path $env:windir 'System32\vcruntime140.dll') -ErrorAction SilentlyContinue
+if (-not $dll -or [version]('{0}.{1}' -f $dll.VersionInfo.FileMajorPart, $dll.VersionInfo.FileMinorPart) -lt [version]'14.44') {
+    Write-Warning 'PHP needs a newer Microsoft Visual C++ runtime than this PC has. Install it before `litenv up`: https://aka.ms/vc14/vc_redist.x64.exe'
+}

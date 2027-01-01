@@ -255,3 +255,7 @@ server in the current folder.
 litenv import laragon --root C:\laragon                       # show the plan
 litenv import laragon --root C:\laragon --apply --databases   # write litenv.toml, dump MySQL
 ```
+
+With `--apply`, `--databases` also loads the dumps into LitEnv's MariaDB (run `litenv install mariadb` first).
+Laragon's MySQL and LitEnv both use port 3306, so the first run dumps; stop Laragon and run the same command
+again to load them. A database that already has tables is left alone, and Laragon's data folder is never used.

@@ -299,7 +299,7 @@ enum Command {
         /// Write litenv.toml files (without it, only show the plan)
         #[arg(long)]
         apply: bool,
-        /// Also dump the databases of the running MySQL
+        /// Also dump the databases of the running MySQL; with --apply, load them into LitEnv's MariaDB
         #[arg(long)]
         databases: bool,
         #[arg(long, default_value_t = 3306)]

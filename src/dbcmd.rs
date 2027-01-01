@@ -350,6 +350,17 @@ pub(crate) fn create_new(engine: Engine, database: &str) -> Result<()> {
     Ok(())
 }
 
+/// Load an imported dump into a database that holds nothing yet. False: it has tables and was left alone.
+pub(crate) fn restore_into_empty(engine: Engine, database: &str, file: &Path) -> Result<bool> {
+    check_name(engine, database)?;
+    let db = server(Some(engine.name()), None)?;
+    if !db.create(database)? && db.table_count(database)? > 0 {
+        return Ok(false);
+    }
+    db.restore(database, file)?;
+    Ok(true)
+}
+
 /// The given name, or the project's.
 fn target(name: Option<String>, project: Option<&config::Project>) -> Result<String> {
     name.or_else(|| project.map(|p| name_for_project(&p.name)))

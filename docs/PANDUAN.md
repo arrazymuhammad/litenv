@@ -194,7 +194,7 @@ litenv import laragon                          # cuma nampilin rencana
 litenv import laragon --apply --databases      # bikin litenv.toml dan dump database MySQL
 ```
 
-`--databases` butuh MySQL Laragon sedang menyala. Matikan Laragon sebelum `litenv up`, karena keduanya rebutan port 80.
+`--databases` butuh MySQL Laragon sedang menyala untuk membuat dump. Dengan `--apply`, dump juga dimasukkan ke MariaDB LitEnv (`litenv install mariadb` dulu): karena keduanya memakai port 3306, matikan Laragon lalu jalankan perintah yang sama sekali lagi. Database yang sudah ada isinya tidak ditimpa. Matikan Laragon sebelum `litenv up`, karena keduanya rebutan port 80.
 
 ## 9. Tambahan
 

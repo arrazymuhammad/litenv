@@ -1,8 +1,11 @@
 //! `litenv import laragon`. Reads a Laragon folder and writes a `litenv.toml` into each project
 //! that has none. Laragon's own files are only read. Without `--apply` no project is touched; database
-//! dumps (`--databases`) go to the LitEnv home either way.
+//! dumps (`--databases`) go to the LitEnv home either way, and with `--apply` they are also loaded into
+//! LitEnv's MariaDB. Laragon's data folder is never used.
 
-use crate::{config, paths};
+use crate::db::Engine;
+use crate::proc::Supervisor;
+use crate::{config, dbcmd, paths, stack};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::fs;
@@ -136,7 +139,7 @@ fn dump_databases(root: &Path, port: u16) -> Result<Vec<Value>> {
             String::from_utf8_lossy(&list.stderr).trim()
         );
     }
-    let dir = paths::home()?.join("backups").join("laragon");
+    let dir = dump_dir()?;
     fs::create_dir_all(&dir)?;
     let dump = mysql_tool(root, "mysqldump.exe")?;
     let mut done = Vec::new();
@@ -180,6 +183,82 @@ fn dump_databases(root: &Path, port: u16) -> Result<Vec<Value>> {
     Ok(done)
 }
 
+fn dump_dir() -> Result<PathBuf> {
+    Ok(paths::home()?.join("backups").join("laragon"))
+}
+
+/// The dumps an earlier run left, by database name.
+fn dumps_in(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut all: Vec<_> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "sql"))
+        .filter_map(|p| Some((p.file_stem()?.to_str()?.to_string(), p.clone())))
+        .collect();
+    all.sort();
+    all
+}
+
+/// Dump from Laragon when its server answers, then (`--apply`) load the dumps into LitEnv.
+fn databases(o: &Options) -> Result<Vec<Value>> {
+    let home = paths::home()?;
+    let sup = Supervisor::new(&home);
+    // LitEnv's own server looks the same from outside: dumping it would pass its data off as Laragon's.
+    let own = sup.running("mariadb")?.is_some() || sup.running("mysql")?.is_some();
+    let mut dumps = dumps_in(&dump_dir()?);
+    let mut done = Vec::new();
+    if !own && (dumps.is_empty() || stack::port_busy(o.port)) {
+        done = dump_databases(&o.root, o.port)?;
+        dumps = dumps_in(&dump_dir()?);
+    } else if dumps.is_empty() {
+        bail!(
+            "LitEnv's own database server is running, so Laragon's cannot be read. Run `litenv down --all`, start MySQL in Laragon and try again"
+        );
+    }
+    if !o.apply {
+        return Ok(done);
+    }
+    // Both servers want port 3306: with Laragon's on it, loading waits for a second run.
+    let blocked = !own && stack::port_busy(Engine::Mariadb.port());
+    for (name, file) in dumps {
+        let at = done.iter().position(|d| d["database"] == name.as_str());
+        let at = at.unwrap_or_else(|| {
+            done.push(json!({ "database": name, "ok": true, "file": file }));
+            done.len() - 1
+        });
+        let entry = &mut done[at];
+        // A failed dump leaves the file of an earlier run, which is still worth loading.
+        let (restored, error) = if blocked {
+            (
+                false,
+                Some("not loaded yet: stop Laragon, then run the same command again".to_string()),
+            )
+        } else {
+            match dbcmd::restore_into_empty(Engine::Mariadb, &name, &file) {
+                Ok(true) => (true, None),
+                Ok(false) => (
+                    false,
+                    Some(
+                        "not loaded: LitEnv's database of this name has tables already".to_string(),
+                    ),
+                ),
+                Err(e) => (false, Some(format!("not loaded: {e:#}"))),
+            }
+        };
+        entry["restored"] = json!(restored);
+        entry["ok"] = json!(restored);
+        match error {
+            Some(e) => entry["error"] = json!(e),
+            None => {
+                entry.as_object_mut().map(|m| m.remove("error"));
+            }
+        }
+    }
+    Ok(done)
+}
+
 pub struct Options {
     pub root: PathBuf,
     pub apply: bool,
@@ -207,7 +286,7 @@ pub fn laragon(o: Options, json_out: bool) -> Result<()> {
         }));
     }
     let databases = if o.databases {
-        dump_databases(&o.root, o.port)?
+        databases(&o)?
     } else {
         Vec::new()
     };
@@ -231,7 +310,11 @@ pub fn laragon(o: Options, json_out: bool) -> Result<()> {
         println!(
             "database     {} {}",
             d["database"].as_str().unwrap_or(""),
-            d["error"].as_str().unwrap_or("dumped")
+            d["error"].as_str().unwrap_or(if d["restored"] == true {
+                "loaded into LitEnv"
+            } else {
+                "dumped"
+            })
         );
     }
     if !o.apply {
@@ -252,6 +335,17 @@ mod tests {
         assert_eq!(php_series("[php]\nVersion=php-x\n"), None);
         assert!(uses_mysql("A=1\r\nDB_CONNECTION=mysql\r\n"));
         assert!(!uses_mysql("DB_CONNECTION=sqlite\n# DB_CONNECTION=mysql"));
+    }
+
+    #[test]
+    fn only_finished_dumps_are_loaded() {
+        let d = tempfile::tempdir().unwrap();
+        for f in ["shop.sql", "blog.sql", "half.sql.part", "notes.txt"] {
+            fs::write(d.path().join(f), "").unwrap();
+        }
+        let names: Vec<_> = dumps_in(d.path()).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["blog", "shop"]);
+        assert!(dumps_in(&d.path().join("nope")).is_empty());
     }
 
     #[test]
