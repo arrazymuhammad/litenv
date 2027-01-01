@@ -12,6 +12,7 @@
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#first-site">First site</a> ·
+  <a href="#the-right-php-in-every-folder">PHP per folder</a> ·
   <a href="docs/GUIDE.md">Guide</a> ·
   <a href="docs/PANDUAN.md">Panduan (Bahasa Indonesia)</a> ·
   <a href="README.id.md">README Bahasa Indonesia</a>
@@ -31,10 +32,25 @@ describes itself in a `litenv.toml` file that you can commit with the code.
 
 **Version 0.1.0**, the first release.
 
+## The right PHP in every folder
+
+`php` and `composer` in your terminal follow the `litenv.toml` of the folder you are in. It works like a
+Python virtual environment, with nothing to activate:
+
+```powershell
+cd C:\code\old-shop; php -v     # PHP 8.2
+cd C:\code\new-shop; php -v     # PHP 8.4
+```
+
+Outside a project you get the newest PHP you installed. If a project asks for a version you do not have,
+you get the command that installs it, never a different PHP. This is on Windows;
+[how to manage it](docs/GUIDE.md#php-and-composer-in-any-terminal).
+
 ## What you get
 
 - **A domain with HTTPS per project.** `https://myapp.test`, with a local certificate authority you trust once.
-- **A PHP version per project.** One project on 8.4 and another on 8.2, running at the same time.
+- **A PHP version per project.** One project on 8.4 and another on 8.2, running at the same time, in the
+  browser and in your terminal.
 - **nginx, or Apache for `.htaccess`.** Both kinds of project run side by side on ports 80 and 443.
 - **Databases and services.** MariaDB, MySQL, PostgreSQL, Redis, Meilisearch and Mailpit.
 - **Apps with their own server.** Go, Node, Vite and Python get the same domain, WebSockets included.
@@ -57,6 +73,10 @@ irm https://raw.githubusercontent.com/arrazymuhammad/litenv/main/scripts/get.ps1
 
 The script downloads the newest release, checks its SHA-256 and installs it for your user, without
 administrator rights. Open a new terminal afterwards. Later, `litenv self-update` gets a newer release.
+
+The installer also puts [`php` and `composer`](#the-right-php-in-every-folder) on your PATH. Composer
+appears after `litenv install composer`. If another PHP is there already (Laragon, XAMPP), it stays the one
+that runs until you say `litenv path enable`.
 
 <details>
 <summary>Install by hand, or build from source</summary>
@@ -144,7 +164,8 @@ After editing it, run `litenv restart`. [All the settings](docs/GUIDE.md#litenvt
 | serve every folder inside a folder | `litenv park C:\www` |
 | create a Laravel or WordPress app | `litenv new laravel shop` |
 | create and back up a database | `litenv db create`, `litenv db backup` |
-| run a command with the project's tools | `litenv run composer install` |
+| run a command with the project's tools | `litenv run node -v` |
+| `php` and `composer` in every terminal, per project | `litenv path enable`, `disable`, `status` |
 | see what runs, and why it failed | `litenv ps`, `litenv logs`, `litenv doctor` |
 | open the dashboard | `litenv ui`, `litenv tui`, `litenv tray` |
 
@@ -176,6 +197,7 @@ litenv import laragon --root C:\laragon --apply --databases   # write litenv.tom
 |---|---|---|
 | Interface | command line, local web page, tray icon, JSON, MCP | window and tray |
 | Project config | `litenv.toml` in the repo | app settings and generated vhosts |
+| `php` in the terminal | the version of the folder you are in | the version selected in the app |
 | Services | keep running after the terminal closes | run while the app does |
 | Web server | nginx or Apache, both at once | Apache or nginx |
 
@@ -200,7 +222,8 @@ litenv mcp --install claude-code    # or cursor, vscode
 
 ## Limitations
 
-- Windows and Debian-based Linux. No macOS. On Linux there is no tray icon, Apache or MySQL.
+- Windows and Debian-based Linux. No macOS. On Linux there is no tray icon, Apache, MySQL or global
+  `php` and `composer` (use `litenv run php`).
 - For local development: database accounts have no password.
 - No wildcard subdomains, because the hosts file has no wildcards.
 - No Caddy. Redis is a community build, and PHP has no `redis` extension here (use Predis).

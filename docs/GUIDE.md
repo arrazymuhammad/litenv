@@ -72,6 +72,31 @@ litenv up
 
 Outside a project `litenv run` uses the newest PHP you installed.
 
+## php and composer in any terminal
+
+The installer puts `php` and `composer` on your PATH. In a project folder (or below it) they run the
+version in its `litenv.toml`, with its `php.ini` settings; elsewhere the newest PHP you installed. It is
+like a Python virtual environment that needs no activating:
+
+```powershell
+cd C:\code\old-shop; php -v     # 8.2, as its litenv.toml says
+cd C:\code\new-shop; php -v     # 8.4
+```
+
+`composer` appears after `litenv install composer`. A version the project wants and you do not have is an
+error that names the command, never a different PHP.
+
+Another PHP on your PATH (Laragon, XAMPP) stays first: `litenv path status` shows which one runs.
+
+```powershell
+litenv path enable      # LitEnv's comes first
+litenv path disable     # take it off PATH again
+```
+
+Windows searches the system PATH before yours, so a PHP listed there has to be removed there. Open a new
+terminal after a change, and restart VS Code for its terminals. `install.ps1 -NoPhpPath` installs without
+it.
+
 ## Apache and .htaccess
 
 nginx is the default and ignores `.htaccess`. For a project that needs it:
@@ -130,10 +155,15 @@ workers = 4
 
 ```powershell
 litenv install mariadb
-litenv use mariadb          # no version: the one you have. Or: litenv install postgres; litenv use postgres 19
-litenv up
 litenv db create            # named after the project
+litenv up
 ```
+
+`db create` adds `[db]` to `litenv.toml` when it is missing, so `up` starts the server from then on, and
+`init` adds it by itself when `.env` says `mysql`, `mariadb` or `pgsql`. A new Laravel app has
+`DB_CONNECTION=sqlite`: `litenv db create --write-env` points its `.env` at the new database; without the
+flag the lines to change are printed and the file is left alone. For another server:
+`litenv install postgres; litenv use postgres 19`.
 
 `mysql` works the same way (`litenv install mysql; litenv use mysql 8.4`). MariaDB and MySQL share port
 3306, so only one of them runs at a time.

@@ -40,10 +40,11 @@ Di folder project:
 
 ```bash
 litenv install mariadb 12.3     # sekali aja; lewati kalau sudah ada
-litenv use mariadb              # tanpa versi = pakai yang sudah ada; nulis bagian [db] ke litenv.toml, restart kalau lagi nyala
-litenv up
 litenv db create                # bikin database bernama sama dengan project
+litenv up
 ```
+
+`db create` otomatis nambahin `[db]` ke `litenv.toml` kalau belum ada, jadi `up` ikut nyalain servernya. Kalau `.env` lu sudah nulis `mysql`, `mariadb`, atau `pgsql`, `litenv init` juga sudah nambahin sendiri.
 
 Isi `litenv.toml` setelah itu:
 
@@ -57,7 +58,6 @@ version = "8.4"
 
 [db]
 engine = "mariadb"
-version = "12.3"
 ```
 
 Data koneksi untuk aplikasi lu:
@@ -76,7 +76,7 @@ Contoh di PHP biasa:
 $pdo = new PDO('mysql:host=127.0.0.1;port=3306;dbname=tokoku', 'root', '');
 ```
 
-**Laravel:** tambahkan `write_env = true` di bawah `[db]`, lalu `litenv db create` mengisi `DB_*` di `.env` sendiri.
+**Laravel:** project baru defaultnya SQLite. `litenv db create --write-env` mengisi `DB_*` di `.env`; tanpa flag itu, `.env` nggak disentuh dan baris yang perlu diganti cuma ditampilkan. Mau otomatis terus, tambahkan `write_env = true` di bawah `[db]`.
 
 **PostgreSQL:** `litenv install postgres`, lalu `litenv use postgres <versi yang terpasang>`. Port `5432`, user `postgres`.
 
@@ -134,13 +134,25 @@ Folder project dibuat di tempat lu berada.
 
 ## 6. Composer, artisan, Node
 
-Awali perintahnya dengan `litenv run` supaya memakai versi milik project:
+`php` dan `composer` bisa langsung dipanggil di terminal mana pun. Di dalam folder project, versinya ikut `litenv.toml` project itu (mirip virtual env Python, tapi nggak perlu di-activate); di luar project, PHP terbaru yang terpasang.
 
 ```bash
-litenv run php -v
-litenv run composer install
-litenv run php artisan migrate
+php -v
+composer install
+php artisan migrate
 ```
+
+`composer` baru muncul setelah `litenv install composer`.
+
+Kalau di PC lu sudah ada PHP lain di PATH (Laragon, XAMPP), PHP itu tetap yang dipakai. Cek dan atur:
+
+```bash
+litenv path status      # `php` yang jalan yang mana
+litenv path enable      # punya LitEnv didahulukan
+litenv path disable     # keluarkan lagi dari PATH
+```
+
+PHP yang terdaftar di PATH **sistem** selalu menang dan harus dihapus dari sana. Habis ganti, buka terminal baru (VS Code di-restart). Cara lama `litenv run php -v` tetap jalan.
 
 Node, kalau project butuh:
 

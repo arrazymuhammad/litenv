@@ -31,7 +31,8 @@ is described by `litenv.toml` in its folder. Windows and Linux.
 | Change a version (restarts a running site) | `litenv use php 8.3`; for a database leave the version out (`litenv use mariadb`) |
 | Install a tool | `litenv install php 8.4` (`up` also fetches what is missing) |
 | Run a tool with the project's versions | `litenv run php artisan migrate`, `litenv run composer install` |
-| Database | `litenv db create`, `db list`, `db backup`, `db restore <file>` |
+| Database | `litenv db create` (adds `[db]`; `--write-env` fills `.env`), `db list`, `db backup`, `db restore <file>` |
+| `php`/`composer` in any terminal, by project | `litenv path status`; `path enable` changes the user's PATH, so ask first |
 | Logs | `litenv logs` (nginx errors), `litenv logs <name from ps> -n 100` |
 | New app | `litenv new laravel <name>`, `litenv new wordpress <name>` |
 

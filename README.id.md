@@ -12,6 +12,7 @@
 <p align="center">
   <a href="#instalasi">Instalasi</a> ·
   <a href="#site-pertama">Site pertama</a> ·
+  <a href="#php-yang-tepat-di-tiap-folder">PHP per folder</a> ·
   <a href="docs/PANDUAN.md">Panduan</a> ·
   <a href="docs/GUIDE.md">Guide (English)</a> ·
   <a href="README.md">README in English</a>
@@ -33,10 +34,25 @@ dirinya lewat file `litenv.toml` yang bisa ikut di-commit bersama kodenya.
 
 **Versi 0.1.0**, rilis pertama.
 
+## PHP yang tepat di tiap folder
+
+`php` dan `composer` di terminal kamu mengikuti `litenv.toml` di folder tempat kamu berada. Mirip virtual
+environment di Python, tapi tidak perlu di-activate:
+
+```powershell
+cd C:\code\toko-lama; php -v     # PHP 8.2
+cd C:\code\toko-baru; php -v     # PHP 8.4
+```
+
+Di luar project, yang jalan PHP terbaru yang kamu pasang. Kalau project meminta versi yang belum ada,
+yang muncul perintah untuk memasangnya, bukan PHP versi lain. Fitur ini ada di Windows;
+[cara mengaturnya](docs/PANDUAN.md#6-composer-artisan-node).
+
 ## Yang kamu dapat
 
 - **Domain dengan HTTPS per project.** `https://myapp.test`, dengan certificate authority lokal yang cukup di-trust sekali.
-- **Versi PHP per project.** Satu project di 8.4 dan yang lain di 8.2, jalan bersamaan.
+- **Versi PHP per project.** Satu project di 8.4 dan yang lain di 8.2, jalan bersamaan, di browser maupun
+  di terminal.
 - **nginx, atau Apache untuk `.htaccess`.** Keduanya jalan berdampingan di port 80 dan 443.
 - **Database dan service.** MariaDB, MySQL, PostgreSQL, Redis, Meilisearch, dan Mailpit.
 - **Aplikasi dengan server sendiri.** Go, Node, Vite, dan Python dapat domain yang sama, termasuk WebSocket.
@@ -60,6 +76,10 @@ irm https://raw.githubusercontent.com/arrazymuhammad/litenv/main/scripts/get.ps1
 Script ini men-download rilis terbaru, memeriksa SHA-256-nya, lalu memasangnya untuk user kamu tanpa
 hak administrator. Buka terminal baru setelahnya. Nanti, `litenv self-update` mengambil rilis yang
 lebih baru.
+
+Installer juga memasang [`php` dan `composer`](#php-yang-tepat-di-tiap-folder) ke PATH. Composer muncul
+setelah `litenv install composer`. Kalau sudah ada PHP lain di sana (Laragon, XAMPP), PHP itu tetap yang
+dipakai sampai kamu menjalankan `litenv path enable`.
 
 <details>
 <summary>Pasang manual, atau build dari source</summary>
@@ -152,7 +172,8 @@ supaya data project aslinya tidak tertimpa.
 | menjalankan semua folder di dalam satu folder | `litenv park C:\www` |
 | membuat aplikasi Laravel atau WordPress | `litenv new laravel shop` |
 | membuat dan backup database | `litenv db create`, `litenv db backup` |
-| menjalankan perintah dengan tool milik project | `litenv run composer install` |
+| menjalankan perintah dengan tool milik project | `litenv run node -v` |
+| `php` dan `composer` di semua terminal, per project | `litenv path enable`, `disable`, `status` |
 | melihat apa yang jalan, dan kenapa gagal | `litenv ps`, `litenv logs`, `litenv doctor` |
 | membuka dashboard | `litenv ui`, `litenv tui`, `litenv tray` |
 
@@ -184,6 +205,7 @@ litenv import laragon --root C:\laragon --apply --databases   # tulis litenv.tom
 |---|---|---|
 | Antarmuka | command line, halaman web lokal, tray icon, JSON, MCP | window dan tray |
 | Konfigurasi project | `litenv.toml` di repo | pengaturan aplikasi dan vhost otomatis |
+| `php` di terminal | versi milik folder tempat kamu berada | versi yang dipilih di aplikasi |
 | Service | tetap jalan setelah terminal ditutup | jalan selama aplikasinya jalan |
 | Web server | nginx atau Apache, bisa sekaligus | Apache atau nginx |
 
@@ -209,7 +231,8 @@ litenv mcp --install claude-code    # atau cursor, vscode
 
 ## Keterbatasan
 
-- Windows dan Linux berbasis Debian. Belum ada macOS. Di Linux belum ada tray icon, Apache, dan MySQL.
+- Windows dan Linux berbasis Debian. Belum ada macOS. Di Linux belum ada tray icon, Apache, MySQL, serta
+  `php` dan `composer` global (pakai `litenv run php`).
 - Untuk development lokal: akun database tidak pakai password.
 - Tidak ada wildcard subdomain, karena file hosts tidak mendukungnya.
 - Tidak ada Caddy. Redis-nya build komunitas, dan PHP di sini tidak punya ekstensi `redis` (pakai Predis).
