@@ -132,8 +132,9 @@ enum Command {
     Use {
         /// php, mariadb, mysql, postgres or a runtime such as node or python
         tool: String,
-        /// Installed version or series
-        version: String,
+        /// Installed version or series. Default: a database is not pinned, anything else takes the
+        /// newest installed
+        version: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -440,7 +441,7 @@ fn run(cli: Cli) -> Result<()> {
             tool,
             version,
             json,
-        } => config::use_version(&tool, &version, json),
+        } => config::use_version(&tool, version.as_deref(), json),
         Command::Up { no_hosts, json } => stack::up(!no_hosts, json),
         Command::Down { all, unlink, json } => stack::down(all, unlink, json),
         Command::Restart { no_hosts, json } => stack::restart(!no_hosts, json),

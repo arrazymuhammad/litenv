@@ -130,7 +130,7 @@ workers = 4
 
 ```powershell
 litenv install mariadb
-litenv use mariadb 12.3     # or: litenv install postgres; litenv use postgres 19
+litenv use mariadb          # no version: the one you have. Or: litenv install postgres; litenv use postgres 19
 litenv up
 litenv db create            # named after the project
 ```

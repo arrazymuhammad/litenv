@@ -152,7 +152,12 @@ const TOOLS: &[Tool] = &[
                 true,
                 "php, mariadb, mysql, postgres, node, ...",
             ),
-            ("version", "string", true, "installed version or series"),
+            (
+                "version",
+                "string",
+                false,
+                "installed version or series; leave out to use what is installed (a database is then not pinned)",
+            ),
         ],
     },
     Tool {
@@ -360,7 +365,12 @@ fn command_for(name: &str, args: &Value) -> Result<(Vec<String>, Option<PathBuf>
                 push(&[&v]);
             }
         }
-        "use" => push(&["use", &need("tool")?, &need("version")?]),
+        "use" => {
+            push(&["use", &need("tool")?]);
+            if args.get("version").is_some_and(|v| !v.is_null()) {
+                push(&[&need("version")?]);
+            }
+        }
         "park" => {
             need("dir")?;
             push(&["park"]);

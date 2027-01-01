@@ -297,7 +297,7 @@
     "type": "string"
    },
    "version": {
-    "type": "string"
+    "type": ["string", "null"]
    },
    "file": {
     "type": "string"

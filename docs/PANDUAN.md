@@ -40,7 +40,7 @@ Di folder project:
 
 ```bash
 litenv install mariadb 12.3     # sekali aja; lewati kalau sudah ada
-litenv use mariadb 12.3         # nulis bagian [db] ke litenv.toml, restart kalau lagi nyala
+litenv use mariadb              # tanpa versi = pakai yang sudah ada; nulis bagian [db] ke litenv.toml, restart kalau lagi nyala
 litenv up
 litenv db create                # bikin database bernama sama dengan project
 ```

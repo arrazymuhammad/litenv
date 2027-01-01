@@ -28,7 +28,7 @@ is described by `litenv.toml` in its folder. Windows and Linux.
 | See all projects and what runs | `litenv projects --json`, `litenv ps --json` |
 | Set up a folder | `litenv init` (`--server apache`, or `--app "npm run dev -- --port {port}"`) |
 | Start, stop, restart | `litenv up`, `litenv down`, `litenv restart` |
-| Change a version (restarts a running site) | `litenv use php 8.3` |
+| Change a version (restarts a running site) | `litenv use php 8.3`; for a database leave the version out (`litenv use mariadb`) |
 | Install a tool | `litenv install php 8.4` (`up` also fetches what is missing) |
 | Run a tool with the project's versions | `litenv run php artisan migrate`, `litenv run composer install` |
 | Database | `litenv db create`, `db list`, `db backup`, `db restore <file>` |

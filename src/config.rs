@@ -286,7 +286,7 @@ pub fn init(php: &[String], server: Option<&str>, app: Option<&str>, force: bool
             .with_context(|| format!("reading {}", target.display()))?;
         let mut now = Vec::new();
         if let Some(v) = &version {
-            text = set_tool_version(&text, "php", v)?;
+            text = set_tool_version(&text, "php", Some(v))?;
             now.push(format!("PHP {v}"));
         }
         if let Some(s) = &server {
@@ -370,10 +370,13 @@ fn set_app(text: &str, command: &str) -> Result<String> {
 
 /// Pins `tool` to `version` in litenv.toml text, keeping comments, order and unknown keys.
 /// php -> `[php] version`; mariadb/mysql/postgres -> `[db] engine` + `version`; node -> `[tools] node`.
-pub fn set_tool_version(text: &str, tool: &str, version: &str) -> Result<String> {
+/// No version: only for a database, which then has no pin and runs what this PC already has.
+pub fn set_tool_version(text: &str, tool: &str, version: Option<&str>) -> Result<String> {
     use toml_edit::{DocumentMut, Item, Table, value};
-    if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
-        bail!("version '{version}' must be digits and dots, like 8.3 or 12.3.4");
+    if let Some(v) = version
+        && (v.is_empty() || !v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+    {
+        bail!("version '{v}' must be digits and dots, like 8.3 or 12.3.4");
     }
     let mut doc: DocumentMut = text.parse().context("parsing litenv.toml")?;
     let mut table = |name: &str, key: &str| -> Result<()> {
@@ -385,7 +388,13 @@ pub fn set_tool_version(text: &str, tool: &str, version: &str) -> Result<String>
         if name == "db" {
             item["engine"] = value(tool);
         }
-        item[key] = value(version);
+        match version {
+            Some(v) => item[key] = value(v),
+            None if name == "db" => {
+                item.remove(key);
+            }
+            None => bail!("{tool} needs a version in litenv.toml"),
+        }
         Ok(())
     };
     match tool {
@@ -403,8 +412,14 @@ pub fn set_tool_version(text: &str, tool: &str, version: &str) -> Result<String>
     Ok(doc.to_string())
 }
 
-/// `litenv use <tool> <version>`: pick the version for the current project.
-pub fn use_version(tool: &str, version: &str, json: bool) -> Result<()> {
+/// `8.4.29` -> `8.4`: a pin that a patch release still satisfies.
+fn series(version: &str) -> String {
+    version.split('.').take(2).collect::<Vec<_>>().join(".")
+}
+
+/// `litenv use <tool> [version]`: pick the version for the current project. Without one, nothing new
+/// has to be downloaded: a database is left unpinned, anything else gets the newest installed series.
+pub fn use_version(tool: &str, version: Option<&str>, json: bool) -> Result<()> {
     let file = find_file().ok_or_else(|| {
         crate::error::Coded::new(
             crate::error::NO_PROJECT,
@@ -412,16 +427,27 @@ pub fn use_version(tool: &str, version: &str, json: bool) -> Result<()> {
         )
     })?;
     let tool = crate::registry::find_tool(tool)?.name;
-    let installed = crate::install::installed_matching(tool, version)?;
-    if installed.is_empty() {
+    let database = matches!(tool, "mariadb" | "mysql" | "postgres");
+    let installed = match version {
+        Some(v) => crate::install::installed_matching(tool, v)?,
+        None => crate::install::installed_all(tool)?,
+    };
+    // An unpinned database may be set up before its server is there: `up` downloads one.
+    if installed.is_empty() && !(database && version.is_none()) {
+        let v = version.map(|v| format!(" {v}")).unwrap_or_default();
         coded!(
             NOT_INSTALLED,
-            "{tool} {version} is not installed. Run `litenv install {tool} {version}` first"
+            "{tool}{v} is not installed. Run `litenv install {tool}{v}` first"
         );
     }
+    let version = match version {
+        Some(v) => Some(v.to_string()),
+        None if database => None,
+        None => installed.first().map(|v| series(v)),
+    };
     let text =
         std::fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-    let new = set_tool_version(&text, tool, version)?;
+    let new = set_tool_version(&text, tool, version.as_deref())?;
     std::fs::write(&file, new).with_context(|| format!("writing {}", file.display()))?;
     load(&file).context("the updated file no longer loads; check it by hand")?;
     let restarted = crate::stack::restart_if_up(&file)?;
@@ -434,11 +460,16 @@ pub fn use_version(tool: &str, version: &str, json: bool) -> Result<()> {
             })
         );
     } else {
-        println!(
-            "{} now uses {tool} {version} (installed: {})",
-            file.display(),
+        let what = match &version {
+            Some(v) => format!("{tool} {v}"),
+            None => format!("{tool}, with no version pinned"),
+        };
+        let have = if installed.is_empty() {
+            "none yet, `up` downloads it".to_string()
+        } else {
             installed.join(", ")
-        );
+        };
+        println!("{} now uses {what} (installed: {have})", file.display());
         if restarted {
             println!("restarted: it was running");
         }
@@ -570,7 +601,7 @@ mod tests {
 
     #[test]
     fn use_keeps_comments_and_unknown_keys() {
-        let out = set_tool_version(SAMPLE, "php", "8.3").unwrap();
+        let out = set_tool_version(SAMPLE, "php", Some("8.3")).unwrap();
         assert!(out.contains("# my app"));
         assert!(out.contains("extra = \"keep me\""));
         assert!(out.contains("version = \"8.3\""));
@@ -579,14 +610,14 @@ mod tests {
 
     #[test]
     fn use_creates_and_switches_the_db_section() {
-        let out = set_tool_version(SAMPLE, "mariadb", "12.3").unwrap();
+        let out = set_tool_version(SAMPLE, "mariadb", Some("12.3")).unwrap();
         let p: Project = toml::from_str(&out).unwrap();
         let db = p.db.unwrap();
         assert_eq!(
             (db.engine.as_str(), db.version.as_deref()),
             ("mariadb", Some("12.3"))
         );
-        let out = set_tool_version(&out, "postgres", "18").unwrap();
+        let out = set_tool_version(&out, "postgres", Some("18")).unwrap();
         let db = toml::from_str::<Project>(&out).unwrap().db.unwrap();
         assert_eq!(
             (db.engine.as_str(), db.version.as_deref()),
@@ -595,8 +626,19 @@ mod tests {
     }
 
     #[test]
+    fn use_without_a_version_leaves_the_database_unpinned() {
+        let pinned = set_tool_version(SAMPLE, "mariadb", Some("11.4")).unwrap();
+        let out = set_tool_version(&pinned, "mariadb", None).unwrap();
+        let db = toml::from_str::<Project>(&out).unwrap().db.unwrap();
+        assert_eq!((db.engine.as_str(), db.version), ("mariadb", None));
+        assert!(set_tool_version(SAMPLE, "php", None).is_err());
+        assert_eq!(series("8.4.29"), "8.4");
+        assert_eq!(series("19"), "19");
+    }
+
+    #[test]
     fn use_pins_runtimes_under_tools() {
-        let out = set_tool_version(SAMPLE, "node", "22").unwrap();
+        let out = set_tool_version(SAMPLE, "node", Some("22")).unwrap();
         let p: Project = toml::from_str(&out).unwrap();
         assert_eq!(p.tools.get("node").map(String::as_str), Some("22"));
         assert_eq!(p.php.unwrap().version, "8.2");
@@ -633,9 +675,9 @@ mod tests {
 
     #[test]
     fn use_rejects_bad_input() {
-        assert!(set_tool_version(SAMPLE, "php", "8.3\"\nevil = 1").is_err());
-        assert!(set_tool_version(SAMPLE, "php", "").is_err());
-        assert!(set_tool_version(SAMPLE, "mailpit", "1").is_err());
-        assert!(set_tool_version("php = 3\n", "php", "8.3").is_err());
+        assert!(set_tool_version(SAMPLE, "php", Some("8.3\"\nevil = 1")).is_err());
+        assert!(set_tool_version(SAMPLE, "php", Some("")).is_err());
+        assert!(set_tool_version(SAMPLE, "mailpit", Some("1")).is_err());
+        assert!(set_tool_version("php = 3\n", "php", Some("8.3")).is_err());
     }
 }
