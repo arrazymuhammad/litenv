@@ -112,7 +112,7 @@ fn sweep(exe: &Path) {
 
 /// Puts `new` where `exe` is. Windows does not let a running program be overwritten, but it can be
 /// renamed, so the old one is moved aside; it is removed by a later update.
-fn replace(exe: &Path, new: &Path) -> Result<()> {
+pub(crate) fn replace(exe: &Path, new: &Path) -> Result<()> {
     sweep(exe);
     let mut old = beside(exe, ".old");
     // Still running since the update before this one.
@@ -217,6 +217,12 @@ pub fn run(check: bool, json_out: bool) -> Result<()> {
         // The new program carries its own skill; copies an agent already reads must not stay behind.
         let _ = Command::new(&exe)
             .args(["skill", "install", "--refresh"])
+            .stdout(std::process::Stdio::null())
+            .status();
+        // `php` and `composer` on PATH are copies of the old program.
+        #[cfg(windows)]
+        let _ = Command::new(&exe)
+            .args(["path", "enable", "--refresh"])
             .stdout(std::process::Stdio::null())
             .status();
     }

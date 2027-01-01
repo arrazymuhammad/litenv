@@ -1,6 +1,6 @@
 [package]
 name = "litenv"
-version = "0.1.1"
+version = "0.1.0"
 edition = "2024"
 license = "MIT"
 description = "Lightweight local development environment for Windows and Linux, driven from a terminal, a browser page or an AI agent"
@@ -28,7 +28,7 @@ zip = "9.10.0"
 tempfile = "3.27.0"
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Registry", "Win32_System_JobObjects", "Win32_Security", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader"] }
 
 [target."cfg(unix)".dependencies]
 flate2 = "1.2.0"

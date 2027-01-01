@@ -101,6 +101,7 @@ pub fn run(tool: &str, version: Option<&str>, dry_run: bool, link: bool, json: b
     if !dry_run && !already {
         downloaded = fetch_verified(&client, &r, &archive)?;
         publish(&r, &archive, &dest)?;
+        composer_changed(r.tool);
     }
     let site = (r.tool == phpmyadmin::NAME && !dry_run)
         .then(|| phpmyadmin::start(&dest, link))
@@ -176,7 +177,17 @@ pub fn ensure(tool: &str, req: Option<&str>) -> Result<(String, bool)> {
             .join(format!("{}-{}-{}", r.tool, r.version, &r.sha256[..12]));
     fetch_verified(&client, &r, &archive)?;
     publish(&r, &archive, &dest)?;
+    composer_changed(r.tool);
     Ok((r.version, true))
+}
+
+/// `composer` on PATH exists only while there is a composer to run. The install stands either way.
+fn composer_changed(tool: &str) {
+    if tool == "composer"
+        && let Err(e) = crate::globalphp::refresh()
+    {
+        eprintln!("warning: the `composer` command was not updated: {e:#}");
+    }
 }
 
 /// Installed versions of a tool (folder names under `bin/<tool>`), ignoring half-finished `.tmp-*` installs.
@@ -296,6 +307,9 @@ pub fn uninstall(tool: &str, version: &str, dry_run: bool, json: bool) -> Result
         phpmyadmin::check_not_running(&dir)?;
     }
     let (version, dir) = uninstall_in(&paths::bin_dir()?, tool, version, dry_run)?;
+    if !dry_run {
+        composer_changed(tool);
+    }
     if json {
         println!(
             "{}",

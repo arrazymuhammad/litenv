@@ -294,12 +294,15 @@ pub fn purge(yes: bool, data: bool, json_out: bool) -> Result<()> {
         .unwrap_or(false);
     let login = registered(&home)?;
     let skills = crate::skill::installed()?;
+    // Only the person's own home: a purge of another one must not change their PATH.
+    let path_commands = std::env::var_os("LITENV_HOME").is_none() && crate::globalphp::enabled()?;
     if !yes {
         if json_out {
             println!(
                 "{}",
                 json!({ "ok": true, "applied": false, "folders": folders, "hosts": domains,
-                        "ca_trusted": ca_trusted, "login_entry": login, "skills": skills })
+                        "ca_trusted": ca_trusted, "login_entry": login, "skills": skills,
+                        "path_commands": path_commands })
             );
         } else {
             println!("purge would stop every service, then remove:");
@@ -317,6 +320,9 @@ pub fn purge(yes: bool, data: bool, json_out: bool) -> Result<()> {
             }
             for s in &skills {
                 println!("  the skill for AI agents {}", s.display());
+            }
+            if path_commands {
+                println!("  LitEnv's `php` and `composer` from your PATH");
             }
             if !data {
                 println!("databases and backups are kept (add --data to delete them too)");
@@ -337,6 +343,9 @@ pub fn purge(yes: bool, data: bool, json_out: bool) -> Result<()> {
         tls::remove_trust(&home)?;
     }
     crate::skill::remove_all()?;
+    if path_commands {
+        crate::globalphp::disable_if_enabled()?;
+    }
     for f in &folders {
         fs::remove_dir_all(f).with_context(|| format!("removing {}", f.display()))?;
     }
@@ -344,7 +353,8 @@ pub fn purge(yes: bool, data: bool, json_out: bool) -> Result<()> {
         println!(
             "{}",
             json!({ "ok": true, "applied": true, "folders": folders, "hosts": domains,
-                    "ca_trusted": ca_trusted, "login_entry": login, "skills": skills })
+                    "ca_trusted": ca_trusted, "login_entry": login, "skills": skills,
+                    "path_commands": path_commands })
         );
     } else {
         println!("removed. litenv itself and your projects are untouched");

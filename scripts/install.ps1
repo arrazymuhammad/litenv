@@ -1,11 +1,13 @@
 # Copies litenv.exe into your user folder and adds it to your user PATH. No administrator needed.
 #   powershell -ExecutionPolicy Bypass -File install.ps1
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
+# -NoPhpPath: do not make `php` and `composer` work in every terminal (`litenv path enable` does it later).
 # -NoSkill: do not write the LitEnv skill into the folders of your AI agents.
 param(
     [string]$Destination = (Join-Path $env:LOCALAPPDATA 'Programs\LitEnv'),
     [switch]$NoPath,
     [switch]$NoSkill,
+    [switch]$NoPhpPath,
     [switch]$Uninstall
 )
 $ErrorActionPreference = 'Stop'
@@ -36,6 +38,7 @@ if ($Uninstall) {
     # First, so that nothing below can leave a PATH entry behind.
     if (-not $NoPath) { Set-LitEnvPath $false }
     if (Test-Path $exe) {
+        if (-not $NoPath) { & $exe path disable | Out-Null }
         # The tray and the page run from the file. A litenv too old or broken for this still goes.
         & $exe skill remove
         & $exe tray --stop
@@ -67,6 +70,9 @@ Remove-Item $old -Force -ErrorAction SilentlyContinue
 "Installed $exe"
 if (-not $NoSkill) { & $exe skill install }
 if (-not $NoPath) { Set-LitEnvPath $true }
+# At the end of PATH: a PHP that is there already stays the one that runs, and `litenv path` says so.
+if ($NoPath -or $NoPhpPath) { & $exe path enable --refresh | Out-Null }
+else { & $exe path enable --last }
 # PHP 8.4 for Windows is built with Visual C++ 14.44; an older runtime stops `litenv up` later.
 $dll = Get-Item (Join-Path $env:windir 'System32\vcruntime140.dll') -ErrorAction SilentlyContinue
 if (-not $dll -or [version]('{0}.{1}' -f $dll.VersionInfo.FileMajorPart, $dll.VersionInfo.FileMinorPart) -lt [version]'14.44') {

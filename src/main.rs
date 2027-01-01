@@ -5,6 +5,7 @@ mod dbcmd;
 mod doctor;
 mod dotenv;
 mod error;
+mod globalphp;
 mod hosts;
 mod import;
 mod install;
@@ -263,6 +264,13 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// `php` and `composer` for every terminal, following each project's version
+    Path {
+        #[command(subcommand)]
+        action: globalphp::Action,
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// Create, list, drop, back up and restore databases
     Db {
         #[command(subcommand)]
@@ -349,6 +357,10 @@ enum Command {
 }
 
 fn main() {
+    // A copy of this program named php.exe or composer.exe: every argument is the program's.
+    if let Some(tool) = globalphp::shim_name() {
+        globalphp::shim(tool);
+    }
     // Ahead of clap, which only knows how to print the one line.
     let args: Vec<String> = std::env::args().skip(1).collect();
     let version = |a: &String| a == "--version" || a == "-V";
@@ -376,6 +388,7 @@ fn main() {
             | Command::Restart { json: true, .. }
             | Command::Ps { json: true }
             | Command::Db { json: true, .. }
+            | Command::Path { json: true, .. }
             | Command::Env { json: true, .. }
             | Command::Ui { json: true, .. }
             | Command::Projects { json: true, .. }
@@ -504,6 +517,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Skill { action, json } => skill::run(action, json),
         Command::Run { command } => runtime::run(&command),
         Command::Env { shell, json } => runtime::env(&shell, json),
+        Command::Path { action, json } => globalphp::run(action, json),
         Command::Db {
             action,
             engine,

@@ -1337,6 +1337,15 @@
    "env_written": {
     "type": "boolean"
    },
+   "config_written": {
+    "type": "boolean"
+   },
+   "env_lines": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   },
    "engine": {
     "enum": [
      "mariadb",
@@ -1356,6 +1365,7 @@
    "database",
    "created",
    "env_written",
+   "config_written",
    "engine",
    "server"
   ]
@@ -1604,6 +1614,9 @@
  "purge": {
   "type": "object",
   "properties": {
+   "path_commands": {
+    "type": "boolean"
+   },
    "ok": {
     "const": true
    },
@@ -1636,6 +1649,7 @@
    }
   },
   "required": [
+   "path_commands",
    "ok",
    "applied",
    "folders",
@@ -1783,6 +1797,117 @@
   "required": [
    "ok",
    "projects"
+  ]
+ },
+ "path enable": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "enabled": {
+    "type": "boolean"
+   },
+   "wins": {
+    "type": "boolean"
+   },
+   "dir": {
+    "type": "string"
+   },
+   "php": {
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "composer": {
+    "type": [
+     "string",
+     "null"
+    ]
+   }
+  },
+  "required": [
+   "ok",
+   "enabled",
+   "wins",
+   "dir",
+   "php",
+   "composer"
+  ]
+ },
+ "path disable": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "enabled": {
+    "type": "boolean"
+   },
+   "wins": {
+    "type": "boolean"
+   },
+   "dir": {
+    "type": "string"
+   },
+   "php": {
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "composer": {
+    "type": [
+     "string",
+     "null"
+    ]
+   }
+  },
+  "required": [
+   "ok",
+   "enabled",
+   "wins",
+   "dir",
+   "php",
+   "composer"
+  ]
+ },
+ "path status": {
+  "type": "object",
+  "properties": {
+   "ok": {
+    "const": true
+   },
+   "enabled": {
+    "type": "boolean"
+   },
+   "wins": {
+    "type": "boolean"
+   },
+   "dir": {
+    "type": "string"
+   },
+   "php": {
+    "type": [
+     "string",
+     "null"
+    ]
+   },
+   "composer": {
+    "type": [
+     "string",
+     "null"
+    ]
+   }
+  },
+  "required": [
+   "ok",
+   "enabled",
+   "wins",
+   "dir",
+   "php",
+   "composer"
   ]
  }
 }
