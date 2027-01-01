@@ -17,6 +17,8 @@
   <a href="README.id.md">README Bahasa Indonesia</a>
 </p>
 
+https://github.com/user-attachments/assets/0bd1f0b3-e133-4750-99b8-4471f48892da
+
 ![The LitEnv dashboard: projects with switches on the left, one project's litenv.toml on the right with the state of each line](docs/images/dashboard.png)
 
 The same projects in the terminal, with `litenv tui`:

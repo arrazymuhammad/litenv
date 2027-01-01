@@ -19,13 +19,7 @@
 
 ## Video
 
-Versi bahasa Indonesia:
-
 https://github.com/user-attachments/assets/de3384b4-8bcc-4ff2-aa81-946551d877db
-
-Versi bahasa Inggris:
-
-https://github.com/user-attachments/assets/0bd1f0b3-e133-4750-99b8-4471f48892da
 
 ![Dashboard LitEnv: daftar project dengan tombol nyala-mati di kiri, litenv.toml milik satu project di kanan beserta status tiap barisnya](docs/images/dashboard.png)
 
