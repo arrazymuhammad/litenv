@@ -30,7 +30,8 @@ LitEnv is an alternative to Laragon that you drive from a terminal, a page in yo
 agent. It is built for agents from the start: an MCP server and a skill come with it. Each project
 describes itself in a `litenv.toml` file that you can commit with the code.
 
-**Version 0.1.0**, the first release.
+**Version 0.1.1.** `litenv path` (PHP and Composer in every folder) now works on Linux too, `litenv share`
+is verified there, and the whole Linux port is now tested on six distributions, not just Debian/Ubuntu.
 
 ## The right PHP in every folder
 
@@ -43,7 +44,7 @@ cd C:\code\new-shop; php -v     # PHP 8.4
 ```
 
 Outside a project you get the newest PHP you installed. If a project asks for a version you do not have,
-you get the command that installs it, never a different PHP. This is on Windows;
+you get the command that installs it, never a different PHP. Works on Windows and Linux;
 [how to manage it](docs/GUIDE.md#php-and-composer-in-any-terminal).
 
 ## What you get
@@ -222,15 +223,13 @@ litenv mcp --install claude-code    # or cursor, vscode
 
 ## Limitations
 
-- Windows and Debian-based Linux. No macOS. On Linux there is no tray icon, Apache, MySQL or global
-  `php` and `composer` (use `litenv run php`).
+- Windows and most Linux distributions (tested on Debian, Fedora, Arch, openSUSE, Rocky Linux and Alpine).
+  No macOS. On Linux there is no tray icon, Apache or MySQL.
 - For local development: database accounts have no password.
 - No wildcard subdomains, because the hosts file has no wildcards.
-- Redis is a community build, and PHP has no `redis` extension here (use Predis).
+- Redis is a community build on Windows (the distribution's own package on Linux), and PHP has no `redis`
+  extension in either, use Predis.
 - Only PHP workers, your app and your `[processes]` are restarted after a crash. `litenv up` starts the rest.
-- On Linux, `litenv trust` does not reach newer Firefox versions, which keep their profile in
-  `~/.config/mozilla/firefox`. Import `~/.litenv/ca/ca.crt` yourself, under Settings, "View Certificates",
-  Authorities.
 - PostgreSQL cannot create its data folder when the path to your user folder has letters outside plain
   ASCII (`C:\Users\José`). Set `LITENV_HOME` to a folder such as `D:\litenv` in that case.
 

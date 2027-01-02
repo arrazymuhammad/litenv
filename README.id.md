@@ -32,7 +32,9 @@ LitEnv adalah alternatif Laragon yang dikendalikan dari terminal, halaman di bro
 Sejak awal dibuat ramah untuk agent: sudah termasuk MCP server dan skill. Setiap project menjelaskan
 dirinya lewat file `litenv.toml` yang bisa ikut di-commit bersama kodenya.
 
-**Versi 0.1.0**, rilis pertama.
+**Versi 0.1.1.** `litenv path` (PHP dan Composer di setiap folder) sekarang jalan juga di Linux, `litenv
+share` sudah diverifikasi di sana, dan seluruh port Linux-nya sudah diuji di enam distro, bukan cuma
+Debian/Ubuntu.
 
 ## PHP yang tepat di tiap folder
 
@@ -45,7 +47,7 @@ cd C:\code\toko-baru; php -v     # PHP 8.4
 ```
 
 Di luar project, yang jalan PHP terbaru yang kamu pasang. Kalau project meminta versi yang belum ada,
-yang muncul perintah untuk memasangnya, bukan PHP versi lain. Fitur ini ada di Windows;
+yang muncul perintah untuk memasangnya, bukan PHP versi lain. Jalan di Windows dan Linux;
 [cara mengaturnya](docs/PANDUAN.md#6-composer-artisan-node).
 
 ## Yang kamu dapat
@@ -231,16 +233,14 @@ litenv mcp --install claude-code    # atau cursor, vscode
 
 ## Keterbatasan
 
-- Windows dan Linux berbasis Debian. Belum ada macOS. Di Linux belum ada tray icon, Apache, MySQL, serta
-  `php` dan `composer` global (pakai `litenv run php`).
+- Windows dan hampir semua distro Linux (diuji di Debian, Fedora, Arch, openSUSE, Rocky Linux dan Alpine).
+  Belum ada macOS. Di Linux belum ada tray icon, Apache, atau MySQL.
 - Untuk development lokal: akun database tidak pakai password.
 - Tidak ada wildcard subdomain, karena file hosts tidak mendukungnya.
-- Redis-nya build komunitas, dan PHP di sini tidak punya ekstensi `redis` (pakai Predis).
+- Redis-nya build komunitas di Windows (paket bawaan distro di Linux), dan PHP di keduanya tidak punya
+  ekstensi `redis` (pakai Predis).
 - Yang dinyalakan lagi setelah crash hanya worker PHP, aplikasimu, dan `[processes]`. Sisanya dinyalakan
   oleh `litenv up`.
-- Di Linux, `litenv trust` belum menjangkau Firefox versi baru, yang menyimpan profilnya di
-  `~/.config/mozilla/firefox`. Impor sendiri `~/.litenv/ca/ca.crt` lewat Settings, "View Certificates",
-  Authorities.
 - PostgreSQL tidak bisa membuat folder datanya kalau path folder user mengandung huruf di luar ASCII
   biasa (`C:\Users\José`). Untuk kasus itu set `LITENV_HOME` ke folder seperti `D:\litenv`.
 

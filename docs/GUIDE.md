@@ -97,6 +97,17 @@ Windows searches the system PATH before yours, so a PHP listed there has to be r
 terminal after a change, and restart VS Code for its terminals. `install.ps1 -NoPhpPath` installs without
 it.
 
+On Linux, `path enable` symlinks `php`/`composer` (composer only while one is installed) and adds one line
+to `~/.bashrc`, and to `~/.zshrc` or a fish `conf.d` file only if you already use that shell. `disable`
+removes exactly those lines. Open a new terminal after either.
+
+```bash
+cd ~/code/old-shop; php -v      # 8.2, as its litenv.toml says
+cd ~/code/new-shop; php -v      # 8.4
+litenv path enable
+litenv path disable
+```
+
 ## Apache and .htaccess
 
 nginx is the default and ignores `.htaccess`. For a project that needs it:
@@ -255,7 +266,7 @@ project folder, `v` opens it in VS Code). `litenv tray`
 puts an icon next to the clock.
 
 ```text
-▙▘ litenv 0.1.0  2 up · 0 failed · 1 off    ● mariadb 3306   ● meilisearch 7700   ● nginx 80
+▙▘ litenv 0.1.1  2 up · 0 failed · 1 off    ● mariadb 3306   ● meilisearch 7700   ● nginx 80
 ───────────────────────────────────────────────────────────────────────────────────────
 ●  shop      PHP 8.4 · mariadb 12.3   shop.test      │ shop
 ●  webapi    app :3100                webapi.test    │ url   http://shop.test
