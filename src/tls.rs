@@ -233,19 +233,67 @@ fn restrict_to_user(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Where Debian and Ubuntu take extra roots from. Writing there needs root.
+/// Where Debian, Ubuntu and Alpine take extra roots from. Writing there needs root.
 #[cfg(unix)]
 const SYSTEM_ROOT: &str = "/usr/local/share/ca-certificates/litenv.crt";
 
+/// Fedora, RHEL/Rocky, Arch and openSUSE carry no such fixed directory (and disagree with each
+/// other on where one would be); instead they all carry p11-kit's `trust`, which stores and finds
+/// anchors by content, so it needs no directory at all.
 #[cfg(unix)]
-pub fn is_trusted(_name: &str) -> Result<bool> {
-    let Ok(system) = fs::read_to_string(SYSTEM_ROOT) else {
-        return Ok(false);
-    };
-    let home = crate::paths::home()?;
-    Ok(load_ca(&home)?.is_some_and(|ca| {
-        fs::read_to_string(ca.cert_path).is_ok_and(|own| own.trim() == system.trim())
-    }))
+#[derive(PartialEq)]
+enum TrustBackend {
+    Debian,
+    P11Kit,
+    None,
+}
+
+#[cfg(unix)]
+fn on_path(program: &str) -> bool {
+    Command::new(program)
+        .arg("--help")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok()
+}
+
+#[cfg(unix)]
+fn trust_backend() -> TrustBackend {
+    // `trust` first: openSUSE carries `update-ca-certificates` too, but its own anchor directory
+    // (`/etc/pki/trust/anchors`) isn't Debian's, so the Debian backend would write to a directory
+    // that does not exist there. `trust` needs no directory at all, on any distribution that has it.
+    if on_path("trust") {
+        TrustBackend::P11Kit
+    } else if on_path("update-ca-certificates") {
+        TrustBackend::Debian
+    } else {
+        TrustBackend::None
+    }
+}
+
+#[cfg(unix)]
+pub fn is_trusted(name: &str) -> Result<bool> {
+    match trust_backend() {
+        TrustBackend::Debian => {
+            let Ok(system) = fs::read_to_string(SYSTEM_ROOT) else {
+                return Ok(false);
+            };
+            let home = crate::paths::home()?;
+            Ok(load_ca(&home)?.is_some_and(|ca| {
+                fs::read_to_string(ca.cert_path).is_ok_and(|own| own.trim() == system.trim())
+            }))
+        }
+        TrustBackend::P11Kit => {
+            let out = Command::new("trust")
+                .args(["list", "--filter=ca-anchors"])
+                .output();
+            Ok(out.is_ok_and(|o| {
+                String::from_utf8_lossy(&o.stdout).contains(&format!("label: {name}"))
+            }))
+        }
+        TrustBackend::None => Ok(false),
+    }
 }
 
 #[cfg(not(unix))]
@@ -270,13 +318,18 @@ fn browser_stores() -> Vec<PathBuf> {
     let Some(user) = std::env::var_os("HOME").map(PathBuf::from) else {
         return Vec::new();
     };
+    // Debian/Ubuntu's Firefox (153+) keeps profiles here instead of ~/.mozilla/firefox.
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| user.join(".config"));
     // Chrome and Chromium make theirs on first use; made here so the CA is there when they start.
     let mut stores = vec![user.join(".pki/nssdb")];
-    for profiles in [".mozilla/firefox", "snap/firefox/common/.mozilla/firefox"] {
-        let found = fs::read_dir(user.join(profiles))
-            .into_iter()
-            .flatten()
-            .flatten();
+    for profiles in [
+        user.join(".mozilla/firefox"),
+        user.join("snap/firefox/common/.mozilla/firefox"),
+        config_home.join("mozilla/firefox"),
+    ] {
+        let found = fs::read_dir(&profiles).into_iter().flatten().flatten();
         stores.extend(
             found
                 .map(|e| e.path())
@@ -336,22 +389,39 @@ pub fn trust(json: bool) -> Result<()> {
     let ca = ensure_ca(&crate::paths::home()?)?;
     let already = is_trusted(&ca.name)?;
     if !already {
-        let copied = sudo()
-            .args(["install", "-m", "644"])
-            .arg(&ca.cert_path)
-            .arg(SYSTEM_ROOT)
-            .status()
-            .is_ok_and(|s| s.success());
-        let updated = copied
-            && sudo()
-                .arg("update-ca-certificates")
+        let backend = trust_backend();
+        let added = match backend {
+            TrustBackend::Debian => {
+                let copied = sudo()
+                    .args(["install", "-m", "644"])
+                    .arg(&ca.cert_path)
+                    .arg(SYSTEM_ROOT)
+                    .status()
+                    .is_ok_and(|s| s.success());
+                copied
+                    && sudo()
+                        .arg("update-ca-certificates")
+                        .status()
+                        .is_ok_and(|s| s.success())
+            }
+            TrustBackend::P11Kit => sudo()
+                .args(["trust", "anchor", "--store"])
+                .arg(&ca.cert_path)
                 .status()
-                .is_ok_and(|s| s.success());
-        if !updated || !is_trusted(&ca.name)? {
-            bail!(
-                "the CA was not added: it needs root. Fix: sudo install -m 644 '{}' {SYSTEM_ROOT} && sudo update-ca-certificates",
-                ca.cert_path.display()
-            );
+                .is_ok_and(|s| s.success()),
+            TrustBackend::None => false,
+        };
+        if !added || !is_trusted(&ca.name)? {
+            bail!(match backend {
+                TrustBackend::P11Kit => format!(
+                    "the CA was not added: it needs root. Fix: sudo trust anchor --store '{}'",
+                    ca.cert_path.display()
+                ),
+                _ => format!(
+                    "the CA was not added: it needs root. Fix: sudo install -m 644 '{}' {SYSTEM_ROOT} && sudo update-ca-certificates",
+                    ca.cert_path.display()
+                ),
+            });
         }
     }
     // Every time: a browser installed later is picked up by running `trust` again.
@@ -428,19 +498,36 @@ pub fn remove_trust(home: &Path) -> Result<bool> {
     if !is_trusted(&name)? {
         return Ok(removed);
     }
-    let deleted = sudo()
-        .args(["rm", "--", SYSTEM_ROOT])
-        .status()
-        .is_ok_and(|s| s.success());
-    let updated = deleted
-        && sudo()
-            .args(["update-ca-certificates", "--fresh"])
+    let backend = trust_backend();
+    let updated = match backend {
+        TrustBackend::Debian => {
+            sudo()
+                .args(["rm", "--", SYSTEM_ROOT])
+                .status()
+                .is_ok_and(|s| s.success())
+                && sudo()
+                    .args(["update-ca-certificates", "--fresh"])
+                    .status()
+                    .is_ok_and(|s| s.success())
+        }
+        // `trust` finds an anchor by content, so the same file that was stored removes it.
+        TrustBackend::P11Kit => sudo()
+            .args(["trust", "anchor", "--remove"])
+            .arg(ca_dir(home).join("ca.crt"))
             .status()
-            .is_ok_and(|s| s.success());
+            .is_ok_and(|s| s.success()),
+        TrustBackend::None => false,
+    };
     if !updated {
-        bail!(
-            "the CA is still trusted: removing it needs root. Fix: sudo rm {SYSTEM_ROOT} && sudo update-ca-certificates --fresh"
-        );
+        bail!(match backend {
+            TrustBackend::P11Kit => format!(
+                "the CA is still trusted: removing it needs root. Fix: sudo trust anchor --remove '{}'",
+                ca_dir(home).join("ca.crt").display()
+            ),
+            _ => format!(
+                "the CA is still trusted: removing it needs root. Fix: sudo rm {SYSTEM_ROOT} && sudo update-ca-certificates --fresh"
+            ),
+        });
     }
     Ok(true)
 }
@@ -575,5 +662,46 @@ mod tests {
         fs::remove_file(ca_dir(home.path()).join("ca.key")).unwrap();
         assert!(load_ca(home.path()).is_err());
         assert_eq!(ca_name_on_disk(home.path()).unwrap(), Some(first.name));
+    }
+
+    /// The only test reading `HOME`/`XDG_CONFIG_HOME`, so no other test races it.
+    #[cfg(unix)]
+    #[test]
+    fn browser_stores_finds_firefox_under_the_config_home() {
+        let home = tempfile::tempdir().unwrap();
+        let profile = home.path().join(".config/mozilla/firefox/abc.default");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(profile.join("cert9.db"), b"").unwrap();
+
+        let old_home = std::env::var_os("HOME");
+        let old_config = std::env::var_os("XDG_CONFIG_HOME");
+        unsafe {
+            std::env::set_var("HOME", home.path());
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
+        let found_default = browser_stores();
+
+        let custom_config = tempfile::tempdir().unwrap();
+        let custom_profile = custom_config.path().join("mozilla/firefox/xyz.default");
+        fs::create_dir_all(&custom_profile).unwrap();
+        fs::write(custom_profile.join("cert9.db"), b"").unwrap();
+        unsafe {
+            std::env::set_var("XDG_CONFIG_HOME", custom_config.path());
+        }
+        let found_custom = browser_stores();
+
+        unsafe {
+            match old_home {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
+            match old_config {
+                Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+                None => std::env::remove_var("XDG_CONFIG_HOME"),
+            }
+        }
+
+        assert!(found_default.contains(&profile));
+        assert!(found_custom.contains(&custom_profile));
     }
 }
