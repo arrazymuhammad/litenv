@@ -47,7 +47,25 @@ fn ask(program: &Path, flag: &str) -> Option<String> {
     version_in(&String::from_utf8_lossy(&text))
 }
 
-/// Debian and Ubuntu name them `php-cgi8.2`, others only `php-cgi`.
+/// Debian and Ubuntu name them `php-cgi8.2`, Alpine `php84-cgi`, others only `php-cgi`.
+fn is_php_cgi_name(n: &str) -> bool {
+    if let Some(v) = n.strip_prefix("php-cgi") {
+        return v.chars().all(|c| c.is_ascii_digit() || c == '.');
+    }
+    n.strip_suffix("-cgi")
+        .and_then(|v| v.strip_prefix("php"))
+        .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// The CLI program's name, next to a php-cgi program of this name, in whichever style it is.
+fn php_cli_name(n: &str) -> String {
+    match n.strip_prefix("php-cgi") {
+        Some(v) => format!("php{v}"),
+        // `php84-cgi` -> `php84`.
+        None => n.trim_end_matches("-cgi").to_string(),
+    }
+}
+
 fn php() -> Vec<(String, Links)> {
     let mut found: Vec<(String, Links)> = Vec::new();
     let Ok(dir) = fs::read_dir("/usr/bin") else {
@@ -56,10 +74,7 @@ fn php() -> Vec<(String, Links)> {
     let mut names: Vec<String> = dir
         .flatten()
         .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| {
-            n.strip_prefix("php-cgi")
-                .is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
-        })
+        .filter(|n| is_php_cgi_name(n))
         .collect();
     // The versioned names first: `php-cgi` is usually only an alias of one of them.
     names.sort_by_key(|n| std::cmp::Reverse(n.len()));
@@ -71,7 +86,7 @@ fn php() -> Vec<(String, Links)> {
         if found.iter().any(|(v, _)| *v == version) {
             continue;
         }
-        let cli = Path::new("/usr/bin").join(name.replace("php-cgi", "php"));
+        let cli = Path::new("/usr/bin").join(php_cli_name(&name));
         let mut links: Links = vec![("php-cgi", cgi)];
         if cli.is_file() {
             links.push(("php", cli));
@@ -394,6 +409,22 @@ mod tests {
         assert_eq!(version_in(maria).as_deref(), Some("11.8.3"));
         let pg = "postgres (PostgreSQL) 17.6 (Debian 17.6-0+deb13u1)";
         assert_eq!(version_in(pg).as_deref(), Some("17.6"));
+    }
+
+    #[test]
+    fn php_cgi_is_named_differently_across_distributions() {
+        // Debian/Ubuntu: versioned. Fedora/Arch: bare. Alpine: the version comes before `-cgi`.
+        for (name, cli) in [
+            ("php-cgi8.2", "php8.2"),
+            ("php-cgi", "php"),
+            ("php84-cgi", "php84"),
+        ] {
+            assert!(is_php_cgi_name(name), "{name}");
+            assert_eq!(php_cli_name(name), cli);
+        }
+        for not_it in ["php", "php-fpm", "phpcgi", "nginx-cgi", "php-cgi-old"] {
+            assert!(!is_php_cgi_name(not_it), "{not_it}");
+        }
     }
 
     #[test]
