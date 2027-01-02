@@ -1,7 +1,11 @@
 //! `php` and `composer` for every terminal. `litenv path enable` puts two copies of this program, named
-//! php.exe and composer.exe, into a folder on the user's PATH. Run under such a name, LitEnv starts the
-//! version the project of the current folder pins, like a virtual environment with nothing to activate.
+//! php.exe and composer.exe, into a folder on the user's PATH (Windows), or symlinks of the two names
+//! into `<home>/shims` plus a marked PATH line in the shell's own rc files (Linux). Run under such a
+//! name, LitEnv starts the version the project of the current folder pins, like a virtual environment
+//! with nothing to activate.
 
+// Picked up by `windows` below through its `use super::*;`.
+#[cfg(windows)]
 use anyhow::{Result, bail};
 
 /// What `litenv path` does.
@@ -25,37 +29,8 @@ pub enum Action {
 #[cfg(windows)]
 pub use windows::{disable_if_enabled, enabled, refresh, run, shim, shim_name};
 
-#[cfg(not(windows))]
-pub fn shim_name() -> Option<&'static str> {
-    None
-}
-
-#[cfg(not(windows))]
-pub fn shim(_tool: &str) -> ! {
-    unreachable!("no shim is made on this system")
-}
-
-#[cfg(not(windows))]
-pub fn refresh() -> Result<()> {
-    Ok(())
-}
-
-#[cfg(not(windows))]
-pub fn enabled() -> Result<bool> {
-    Ok(false)
-}
-
-#[cfg(not(windows))]
-pub fn disable_if_enabled() -> Result<()> {
-    Ok(())
-}
-
-#[cfg(not(windows))]
-pub fn run(_action: Action, _json: bool) -> Result<()> {
-    bail!(
-        "`litenv path` is for Windows. Here, `litenv run php` or `eval \"$(litenv env --shell bash)\"` uses the project's PHP"
-    )
-}
+#[cfg(unix)]
+pub use unix::{disable_if_enabled, enabled, refresh, run, shim, shim_name};
 
 #[cfg(windows)]
 mod windows {
@@ -547,6 +522,418 @@ mod windows {
                 found("php", &raw(&system), &raw(&own)),
                 Some(system.join("php.bat"))
             );
+        }
+    }
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use crate::error::coded;
+    use crate::{config, install, paths, runtime, webconf};
+    use anyhow::{Context, Result};
+    use serde_json::json;
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    const TOOLS: [&str; 2] = ["php", "composer"];
+    /// Tags a PATH line this program owns, so it alone is removed on `disable` (matches the hosts file's
+    /// own `# litenv` marker).
+    const MARK: &str = "# litenv";
+
+    /// `php` or `composer`, when this program runs under that name. A symlink keeps the target's own
+    /// path, so `current_exe` would only ever show the real `litenv`; the invoked name is in `argv[0]`.
+    pub fn shim_name() -> Option<&'static str> {
+        let arg0 = std::env::args().next()?;
+        let stem = Path::new(&arg0).file_name()?.to_str()?;
+        TOOLS.into_iter().find(|t| *t == stem)
+    }
+
+    /// Runs the real program and ends with its exit code.
+    pub fn shim(tool: &str) -> ! {
+        match forward(tool) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => {
+                eprintln!("litenv ({tool}): {e:#}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    /// The version `tool` runs: the project's pin, else the newest installed.
+    fn version_of(tool: &str, want: Option<&str>) -> Result<String> {
+        if let Some(v) = install::installed_newest(tool, want)? {
+            return Ok(v);
+        }
+        match want {
+            // Another version in its place would run the project on something it did not ask for.
+            Some(v) => coded!(
+                NOT_INSTALLED,
+                "this project wants {tool} {v}, which is not installed. Fix: litenv install {tool} {v}"
+            ),
+            None => coded!(
+                NOT_INSTALLED,
+                "no {tool} is installed. Fix: litenv install {tool}"
+            ),
+        }
+    }
+
+    fn forward(tool: &str) -> Result<i32> {
+        let project = config::find_file_from(&std::env::current_dir()?)
+            .map(|p| config::load(&p))
+            .transpose()?;
+        let project = project.as_ref();
+        let home = paths::home()?;
+        let want = project
+            .and_then(|p| p.php.as_ref())
+            .map(|p| p.version.as_str());
+        let php = version_of("php", want)?;
+        let dir = install::install_dir("php", &php)?;
+        let mut command = Command::new(dir.join("php"));
+        if tool == "composer" {
+            let want = project.and_then(|p| p.tools.get("composer"));
+            let composer = version_of("composer", want.map(String::as_str))?;
+            command.arg(install::install_dir("composer", &composer)?.join("composer.phar"));
+        }
+        let ini = webconf::write_php_ini(&home, &dir, &php, project)?.path;
+        if let Some(conf) = ini.parent() {
+            command.env("PHPRC", conf);
+        }
+        // A terminal's Ctrl+C already reaches the whole foreground group, PHP included; ignored here
+        // so this process survives to report PHP's real exit code instead of dying first on it.
+        unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+        let status = command
+            .args(std::env::args_os().skip(1))
+            // A script that calls `php` again gets the same one.
+            .env("PATH", runtime::joined_path(&[dir])?)
+            .status()
+            .context("starting PHP")?;
+        Ok(status.code().unwrap_or(1))
+    }
+
+    fn shim_dir(home: &Path) -> PathBuf {
+        home.join("shims")
+    }
+
+    fn relink(target: &Path, link: &Path) -> Result<()> {
+        if fs::symlink_metadata(link).is_ok() {
+            fs::remove_file(link).with_context(|| format!("removing {}", link.display()))?;
+        }
+        symlink(target, link).with_context(|| format!("linking {}", link.display()))
+    }
+
+    /// Symlinks the two programs into `dir`, so an update to this program (same path) is picked up with
+    /// no refresh needed. Composer only while LitEnv has one, so it does not hide a composer that works.
+    fn write_shims(dir: &Path) -> Result<()> {
+        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        let exe = paths::this_exe()?;
+        for tool in TOOLS {
+            let link = dir.join(tool);
+            if tool == "composer" && install::installed_newest(tool, None)?.is_none() {
+                let _ = fs::remove_file(&link);
+                continue;
+            }
+            relink(&exe, &link)?;
+        }
+        Ok(())
+    }
+
+    /// Renews the two links, if they were made: after composer came or went.
+    pub fn refresh() -> Result<()> {
+        let dir = shim_dir(&paths::home()?);
+        if dir.join("php").is_file() {
+            write_shims(&dir)?;
+        }
+        Ok(())
+    }
+
+    fn line_for(dir: &Path, last: bool) -> String {
+        let d = dir.display();
+        if last {
+            format!("export PATH=\"$PATH:{d}\" {MARK}")
+        } else {
+            format!("export PATH=\"{d}:$PATH\" {MARK}")
+        }
+    }
+
+    fn fish_line_for(dir: &Path, last: bool) -> String {
+        let (d, flag) = (dir.display(), if last { "--append" } else { "--prepend" });
+        format!("fish_add_path {flag} {d} {MARK}\n")
+    }
+
+    /// bash's rc always; zsh's only if the person already has one, so someone who has never used zsh
+    /// does not suddenly get one.
+    fn posix_rc_files(real_home: &Path) -> Vec<PathBuf> {
+        let mut files = vec![real_home.join(".bashrc")];
+        let zshrc = real_home.join(".zshrc");
+        if zshrc.is_file() {
+            files.push(zshrc);
+        }
+        files
+    }
+
+    /// Only if fish has been used here before (its config folder exists); its own file, not a line in
+    /// one shared with the person.
+    fn fish_file(real_home: &Path) -> Option<PathBuf> {
+        let dir = real_home.join(".config/fish");
+        dir.is_dir().then(|| dir.join("conf.d/litenv-path.fish"))
+    }
+
+    fn set_marked_line(file: &Path, line: &str) -> Result<()> {
+        let existing = fs::read_to_string(file).unwrap_or_default();
+        let mut kept: Vec<&str> = existing
+            .lines()
+            .filter(|l| !l.trim_end().ends_with(MARK))
+            .collect();
+        kept.push(line);
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(file, format!("{}\n", kept.join("\n")))
+            .with_context(|| format!("writing {}", file.display()))
+    }
+
+    fn remove_marked_line(file: &Path) -> Result<()> {
+        let Ok(existing) = fs::read_to_string(file) else {
+            return Ok(());
+        };
+        let kept: Vec<&str> = existing
+            .lines()
+            .filter(|l| !l.trim_end().ends_with(MARK))
+            .collect();
+        if kept.len() == existing.lines().count() {
+            return Ok(());
+        }
+        let body = if kept.is_empty() {
+            String::new()
+        } else {
+            format!("{}\n", kept.join("\n"))
+        };
+        fs::write(file, body).with_context(|| format!("writing {}", file.display()))
+    }
+
+    fn has_marked_line(file: &Path) -> bool {
+        fs::read_to_string(file)
+            .map(|s| s.lines().any(|l| l.trim_end().ends_with(MARK)))
+            .unwrap_or(false)
+    }
+
+    /// Adds the PATH line to every rc file it belongs in; returns which ones.
+    fn enable_rc(real_home: &Path, dir: &Path, last: bool) -> Result<Vec<PathBuf>> {
+        let mut touched = Vec::new();
+        for file in posix_rc_files(real_home) {
+            set_marked_line(&file, &line_for(dir, last))?;
+            touched.push(file);
+        }
+        if let Some(file) = fish_file(real_home) {
+            if let Some(parent) = file.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&file, fish_line_for(dir, last))
+                .with_context(|| format!("writing {}", file.display()))?;
+            touched.push(file);
+        }
+        Ok(touched)
+    }
+
+    /// Removes the line from every rc file it could be in, and fish's own file entirely.
+    fn disable_rc(real_home: &Path) -> Result<()> {
+        for file in posix_rc_files(real_home) {
+            remove_marked_line(&file)?;
+        }
+        if let Some(file) = fish_file(real_home) {
+            let _ = fs::remove_file(file);
+        }
+        Ok(())
+    }
+
+    fn rc_enabled(real_home: &Path) -> bool {
+        posix_rc_files(real_home).iter().any(|f| has_marked_line(f))
+    }
+
+    /// The two programs are linked and a new shell's rc points it at them.
+    pub fn enabled() -> Result<bool> {
+        let home = paths::home()?;
+        let real_home = dirs::home_dir().context("cannot determine user home directory")?;
+        Ok(shim_dir(&home).join("php").is_file() && rc_enabled(&real_home))
+    }
+
+    /// For `purge`: nothing is left to run afterwards.
+    pub fn disable_if_enabled() -> Result<()> {
+        if enabled()? {
+            let home = paths::home()?;
+            let real_home = dirs::home_dir().context("cannot determine user home directory")?;
+            disable(&home, &real_home)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the line off every rc file and removes the two links.
+    fn disable(home: &Path, real_home: &Path) -> Result<()> {
+        disable_rc(real_home)?;
+        let dir = shim_dir(home);
+        for tool in TOOLS {
+            let _ = fs::remove_file(dir.join(tool));
+        }
+        let _ = fs::remove_dir(&dir);
+        Ok(())
+    }
+
+    /// The first file named `name` that `path` makes runnable, the way a shell would find it.
+    fn found_on(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+        let runs = |p: &PathBuf| {
+            fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        };
+        std::env::split_paths(path).map(|d| d.join(name)).find(runs)
+    }
+
+    fn found(name: &str) -> Option<PathBuf> {
+        found_on(name, &std::env::var_os("PATH").unwrap_or_default())
+    }
+
+    pub fn run(action: Action, json_out: bool) -> Result<()> {
+        let home = paths::home()?;
+        let real_home = dirs::home_dir().context("cannot determine user home directory")?;
+        let dir = shim_dir(&home);
+        let mut touched = Vec::new();
+        match action {
+            Action::Enable { refresh: true, .. } => refresh()?,
+            Action::Enable { last, .. } => {
+                write_shims(&dir)?;
+                touched = enable_rc(&real_home, &dir, last)?;
+            }
+            Action::Disable => disable(&home, &real_home)?,
+            Action::Status => {}
+        }
+        let enabled = enabled()?;
+        let (php, composer) = (found("php"), found("composer"));
+        let ours = |p: &Option<PathBuf>| {
+            p.as_deref()
+                .and_then(Path::parent)
+                .is_some_and(|d| paths::same(d, &dir))
+        };
+        let has_composer = dir.join("composer").is_file();
+        let wins = enabled && ours(&php) && (!has_composer || ours(&composer));
+        if json_out {
+            println!(
+                "{}",
+                json!({ "ok": true, "enabled": enabled, "wins": wins, "dir": dir,
+                        "php": php, "composer": composer, "rc": touched })
+            );
+            return Ok(());
+        }
+        if enabled {
+            println!("`php` and `composer` are on your PATH and follow each project's litenv.toml");
+        } else {
+            println!("LitEnv's `php` and `composer` are not on your PATH (`litenv path enable`)");
+        }
+        if enabled && !has_composer {
+            println!("  `composer` follows it too once LitEnv has one: `litenv install composer`");
+        }
+        for (name, file) in [("php", &php), ("composer", &composer)] {
+            let Some(file) = file else { continue };
+            if enabled && name == "composer" && !has_composer {
+                continue;
+            }
+            if !enabled {
+                println!("  {name}: {}", file.display());
+            } else if !file.parent().is_some_and(|d| paths::same(d, &dir)) {
+                println!(
+                    "  but `{name}` is still {}, which comes first on your PATH",
+                    file.display()
+                );
+            }
+        }
+        if !matches!(
+            action,
+            Action::Status | Action::Enable { refresh: true, .. }
+        ) {
+            println!("open a new terminal for this to take effect");
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_path_line_is_replaced_not_duplicated() {
+            let dir = tempfile::tempdir().unwrap();
+            let rc = dir.path().join(".bashrc");
+            fs::write(&rc, "export EDITOR=vim\n").unwrap();
+            let shims = Path::new("/home/x/.litenv/shims");
+
+            set_marked_line(&rc, &line_for(shims, false)).unwrap();
+            let text = fs::read_to_string(&rc).unwrap();
+            assert!(text.contains("export EDITOR=vim"));
+            assert!(text.contains(&format!("{}:$PATH", shims.display())));
+            assert_eq!(text.matches(MARK).count(), 1);
+
+            // Enabling again, now with --last, replaces the one line, keeps the rest.
+            set_marked_line(&rc, &line_for(shims, true)).unwrap();
+            let text = fs::read_to_string(&rc).unwrap();
+            assert!(text.contains("export EDITOR=vim"));
+            assert!(text.contains(&format!("$PATH:{}", shims.display())));
+            assert_eq!(text.matches(MARK).count(), 1);
+            assert!(has_marked_line(&rc));
+
+            remove_marked_line(&rc).unwrap();
+            let text = fs::read_to_string(&rc).unwrap();
+            assert_eq!(text, "export EDITOR=vim\n");
+            assert!(!has_marked_line(&rc));
+
+            // A file that does not exist yet: nothing to remove, not an error.
+            remove_marked_line(&dir.path().join("nope")).unwrap();
+        }
+
+        #[test]
+        fn zsh_and_fish_are_only_touched_if_already_in_use() {
+            let home = tempfile::tempdir().unwrap();
+            assert_eq!(posix_rc_files(home.path()), [home.path().join(".bashrc")]);
+            assert!(fish_file(home.path()).is_none());
+
+            fs::write(home.path().join(".zshrc"), "").unwrap();
+            fs::create_dir_all(home.path().join(".config/fish")).unwrap();
+            assert_eq!(
+                posix_rc_files(home.path()),
+                [home.path().join(".bashrc"), home.path().join(".zshrc")]
+            );
+            assert_eq!(
+                fish_file(home.path()),
+                Some(home.path().join(".config/fish/conf.d/litenv-path.fish"))
+            );
+        }
+
+        #[test]
+        fn found_on_skips_what_cannot_run() {
+            let dir = tempfile::tempdir().unwrap();
+            let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+            for d in [&a, &b] {
+                fs::create_dir_all(d).unwrap();
+            }
+            fs::write(a.join("php"), "").unwrap(); // not executable
+            fs::write(b.join("php"), "").unwrap();
+            fs::set_permissions(b.join("php"), fs::Permissions::from_mode(0o755)).unwrap();
+            let path = std::env::join_paths([&a, &b]).unwrap();
+            assert_eq!(found_on("php", &path), Some(b.join("php")));
+        }
+
+        #[test]
+        fn shims_are_linked_and_removed_together() {
+            let home = tempfile::tempdir().unwrap();
+            let exe = home.path().join("fake-litenv");
+            fs::write(&exe, "").unwrap();
+            let dir = home.path().join("shims");
+            fs::create_dir_all(&dir).unwrap();
+
+            relink(&exe, &dir.join("php")).unwrap();
+            assert_eq!(fs::read_link(dir.join("php")).unwrap(), exe);
+            // Replacing an existing link does not error.
+            relink(&exe, &dir.join("php")).unwrap();
+            assert_eq!(fs::read_link(dir.join("php")).unwrap(), exe);
         }
     }
 }
