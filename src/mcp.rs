@@ -457,7 +457,7 @@ pub fn call(name: &str, args: &Value) -> Result<(String, bool)> {
     let mut text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let code = out.status.code();
     // `doctor` exits 2 when a check fails: that is a result, not a broken call.
-    let failed = !out.status.success() && !(name == "doctor" && code == Some(2));
+    let failed = !(out.status.success() || (name == "doctor" && code == Some(2)));
     if failed || text.is_empty() {
         let err = String::from_utf8_lossy(&out.stderr);
         if !err.trim().is_empty() {

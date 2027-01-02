@@ -1019,6 +1019,9 @@ fn install_before_lock() -> Result<Vec<String>> {
 }
 
 pub fn up(link: bool, json: bool) -> Result<()> {
+    // Cheap, so checked before a download that could otherwise run for minutes only to learn that
+    // the domain or database is someone else's.
+    check_claims_here()?;
     let installed = install_before_lock()?;
     let _lock = proc::lock(&paths::home()?)?;
     print_up(link, json, installed)
@@ -1290,6 +1293,8 @@ pub fn down(all: bool, unlink: bool, json: bool) -> Result<()> {
 }
 
 pub fn restart(link: bool, json: bool) -> Result<()> {
+    // Same reason as in `up`: cheap, so checked before the download.
+    check_claims_here()?;
     // Before `down`: a failed download must leave the site running.
     let installed = install_before_lock()?;
     let _lock = proc::lock(&paths::home()?)?;
